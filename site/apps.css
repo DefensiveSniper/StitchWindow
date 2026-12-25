@@ -1,0 +1,100 @@
+/* 演示窗口里六个应用的示意界面。.fit 按 --z 缩放，让界面在小窗口里也按正常宽度排版。 */
+@property --z { syntax: "<number>"; inherits: true; initial-value: 1; }
+.win { font: 13px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; color: #E9E9EA; }
+.win .fit { width: calc(100% / var(--z)); height: calc(100% / var(--z)); transform: scale(var(--z)); transform-origin: 0 0; container-type: inline-size; }
+.win i, .win em { font-style:normal }
+.win u { text-decoration:none }
+.win .a { display:flex; height:100%; width:100%; background:#181818; overflow:hidden; position:relative }
+.win .lt { position:absolute; left:14px; top:14px; display:flex; gap:8px; z-index:3 }
+.win .lt b { width:12px; height:12px; border-radius:50% }
+.win .av { display:inline-flex; align-items:center; justify-content:center; color:#fff; font-weight:600; flex:none }
+.win .ico { flex:none; opacity:.78 }
+.win .sd { width:196px; flex:none; padding:44px 10px 10px; background:#1e1e1e; border-right:1px solid #ffffff10 }
+.win .sd h6 { font-size:11px; color:#8b8b8e; margin:14px 9px 5px; font-weight:500 }
+.win .nv { display:flex; gap:9px; align-items:center; height:31px; padding:0 9px; border-radius:8px; white-space:nowrap; overflow:hidden }
+.win .nv.on { background:#ffffff17 }
+.win .ra { width:66px; flex:none; padding:44px 0; background:#222; display:flex; flex-direction:column; align-items:center; gap:20px }
+.win .ra .on { color:#0099ff }
+.win .ra .on .ico { opacity:1 }
+.win .ls { width:228px; flex:none; border-right:1px solid #ffffff0d; overflow:hidden }
+.win .sr { display:flex; gap:8px; padding:14px 12px 10px; color:#8f8f92; font-size:12px }
+.win .sr span { flex:1; height:27px; border-radius:6px; background:#ffffff12; display:flex; align-items:center; gap:5px; padding:0 9px }
+.win .sr b { width:27px; height:27px; border-radius:6px; background:#ffffff12; display:flex; align-items:center; justify-content:center }
+.win .rw { display:flex; gap:10px; padding:10px 12px; align-items:center }
+.win .tx { flex:1; min-width:0 }
+.win .tx p { display:flex; align-items:center; gap:6px; line-height:19px }
+.win .tx span { flex:1; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.win .tx em { font-size:11px; color:#7f7f83 }
+.win .tx .s { font-size:12px; color:#8f8f93 }
+.win .tx strong { background:#F74C30; color:#fff; font-size:10.5px; min-width:17px; height:17px; border-radius:9px; text-align:center; line-height:17px; padding:0 4px }
+.win .tx strong.g { background:#4a4a4d }
+.win .mn { flex:1; min-width:0; display:flex; flex-direction:column }
+.win .hd { height:50px; flex:none; display:flex; align-items:center; gap:15px; padding:0 18px; border-bottom:1px solid #ffffff0d }
+.win .hd b { font-size:15px; font-weight:600; white-space:nowrap }
+.win .hd span { flex:1 }
+.win tag { font-size:11px; color:#8ab4ff; background:#2b4a8a66; padding:1px 6px; border-radius:4px; margin-left:-6px; white-space:nowrap }
+.win .bd { flex:1; min-height:0; overflow:hidden; padding:18px 20px; display:flex; flex-direction:column; gap:15px }
+.win .bu { display:flex; gap:10px }
+.win .bu>div { max-width:76% }
+.win .bu small { display:block; font-size:11px; color:#8f8f93; margin-bottom:3px }
+.win .bb { display:inline-block; padding:8px 12px; border-radius:9px; font-size:14px }
+.win .bu.me { flex-direction:row-reverse }
+.win .tl { flex:none; height:92px; border-top:1px solid #ffffff10; padding:12px 18px; display:flex; gap:17px; align-items:flex-start }
+.win .tl span { flex:1 }
+.win .btn { border:0; color:#fff; font:500 12.5px -apple-system,"PingFang SC"; padding:6px 15px; border-radius:6px; background:#1677ff; align-self:flex-end }
+.win .btn.o { background:#ffffff14; margin-left:8px }
+.win .ask { align-self:flex-end; background:#303030; padding:9px 15px; border-radius:18px; font-size:14px; max-width:80% }
+.win .ans { font-size:14px; line-height:1.75; max-width:640px; width:100%; margin:0 auto }
+.win .ans h4 { font-size:15px; margin:9px 0 1px }
+.win .cg .bd, .win .cl .bd { padding:18px 30px }
+.win .in { flex:none; margin:0 26px 18px; padding:12px 15px; border-radius:20px; background:#303030; color:#9a9a9d; font-size:14px }
+.win .in div { display:flex; align-items:center; gap:14px; margin-top:9px; color:#ddd }
+.win .in s { flex:1 }
+.win .send { width:28px; height:28px; border-radius:50%; background:#fff; color:#111; display:flex; align-items:center; justify-content:center }
+.win .send .ico { opacity:1 }
+.win .cl, .win .cl .mn { background:#262624 }
+.win .cl .sd { background:#1f1e1d }
+.win .cl .hd b, .win .cl .ans { font-family:Georgia,"Songti SC",serif }
+.win .cl .in { background:#30302e; border:1px solid #ffffff14 }
+.win .cl .ask { background:#141413; border-radius:12px }
+.win .cl .send { background:#D97757; color:#fff; border-radius:8px }
+.win pre { font:12.5px/1.65 Menlo,monospace; background:#1b1b1a; border:1px solid #ffffff14; border-radius:10px; padding:13px 16px; margin:10px 0 }
+.win code { font:12.5px Menlo; background:#ffffff14; padding:1px 5px; border-radius:4px; color:#f0a58c }
+.win pre u { color:#7d7d78 }
+.win k { color:#e08a6d }
+.win v { color:#d8b36a }
+.win q { color:#93c18a; quotes:none }
+.win .qq, .win .qq .mn { background:#1b1b1b }
+.win .qq .ls { background:#222 }
+.win .qq .rw.on { background:#ffffff18 }
+.win .wx .ra { background:#3a3b3b }
+.win .wx .ra .on { color:#3EB575 }
+.win .wx .ls { background:#2b2b2c }
+.win .wx .mn { background:#1e1e1f }
+.win .wx .rw.on { background:#3a8f63 }
+.win .wx .rw.on .s, .win .wx .rw.on em { color:#d8f0e2 }
+.win .dd, .win .dd .mn { background:#18191a }
+.win .dd .ra { background:#2a2a2b }
+.win .dd .ra .on { color:#4d94ff }
+.win .dd .ls { background:#141414 }
+.win .dd .rw.on { background:#ffffff14 }
+.win .fs, .win .fs .mn { background:#1a1a1a }
+.win .fs .sd { width:150px; background:linear-gradient(#35323f,#2b3138) }
+.win .fs .me { padding:2px 9px 10px }
+.win .fs .ls { background:#151515; border-left:1px solid #ffffff0d }
+.win .fs .rw.on { background:#23365f }
+.win .fs .in { border-radius:9px; background:#262626 }
+.win .crd { background:#292a2d; border-radius:10px; padding:0 15px 13px; width:290px; max-width:100%; margin-left:42px; font-size:13px; line-height:1.85 }
+.win .crd.w { margin:0; max-width:330px; width:330px }
+.win .crd h5 { display:flex; gap:7px; align-items:center; font-size:14px; margin:0 -15px 9px; padding:8px 15px; background:linear-gradient(90deg,#1d3a78,#1a2c55); border-radius:10px 10px 0 0 }
+.win .crd .btn { margin-top:9px }
+.win .br { height:5px; border-radius:3px; background:#ffffff1c; margin-top:7px }
+.win .br i { display:block; height:5px; border-radius:3px; background:#3d7bff }
+@container (max-width:830px) {
+  .win .fs .c1 { display:none }
+  .win .fs .ls .sr { padding-top:44px }
+}
+@container (max-width:640px) {
+  .win .ls { width:190px }
+  .win .sd { width:160px }
+}

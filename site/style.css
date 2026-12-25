@@ -1,0 +1,214 @@
+/*
+  用色取自 Pantone 色卡（Solid Coated）：
+  7687 C #1D428A  2726 C #485CC7  2727 C #307FE2  279 C #418FDE   7456 C #606EB2
+  2767 C #13294B  534 C #1B365D   656 C #DDE5ED   551 C #A3C7D2   7697 C #4E87A0
+  322 C #007377   270 C #B4B5DF   2725 C #685BC7  1365 C #FFB549  171 C #FF5C39
+  Black 6 C #101820  426 C #25282A  2716 C #9FAEE5
+  例外：演示窗口里的应用沿用各自的颜色，窗口的红黄绿按钮沿用 macOS，icon.svg 沿用应用图标，次要文字和分隔线是 2767 C 的浅色。
+*/
+:root {
+  --navy: #13294B;
+  --blue: #1D428A;
+  --mist: #DDE5ED;
+  --thread: #FFB549;
+  --muted: color-mix(in srgb, #13294B 68%, #FFF);
+
+  --gap: 10px;
+  --rail: 98px;
+  --seam: 24px;
+  --left: calc(var(--gap) + var(--rail) + var(--seam));
+  --radius: 28px;
+  --text-col: 41%;
+  --ease: cubic-bezier(.22, 1, .3, 1);
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-snap-type: y mandatory; scrollbar-width: none; -webkit-text-size-adjust: 100%; }
+html::-webkit-scrollbar { display: none; }
+body {
+  background: var(--mist); color: var(--navy);
+  font: 18px/1.7 -apple-system, BlinkMacSystemFont, "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: inherit; }
+button { font: inherit; color: inherit; border: 0; background: none; }
+:focus-visible { outline: 3px solid var(--thread); outline-offset: 3px; }
+
+/* 外框：盖住内容四周，露出圆角的内容区 */
+.frame {
+  position: fixed; z-index: 3; inset: var(--gap) var(--gap) var(--gap) var(--left);
+  border-radius: var(--radius); box-shadow: 0 0 0 200px var(--mist); pointer-events: none;
+}
+.seam {
+  position: fixed; z-index: 5; top: 26px; bottom: 26px; left: calc(var(--gap) + var(--rail) - 12px); width: 48px;
+  overflow: hidden; pointer-events: none;
+  -webkit-mask: linear-gradient(transparent, #000 34px calc(100% - 34px), transparent);
+  mask: linear-gradient(transparent, #000 34px calc(100% - 34px), transparent);
+}
+.seam svg { display: block; height: calc(100% + 120px); will-change: transform; }
+
+/* 侧栏：导航像卷轴一样随滚动走，停在中间的就是当前这一屏 */
+.rail {
+  position: fixed; z-index: 4; left: var(--gap); top: var(--gap); bottom: var(--gap); width: var(--rail);
+  display: flex; flex-direction: column; align-items: center;
+  background: #FFF; border-radius: var(--radius);
+}
+.home { margin-top: 24px; border-radius: 8px; }
+.home svg { display: block; width: 44px; height: 33px; }
+.reel {
+  position: relative; flex: 1; width: 100%; margin-block: 14px 8px; overflow: hidden;
+  -webkit-mask: linear-gradient(transparent, #000 13% 87%, transparent); mask: linear-gradient(transparent, #000 13% 87%, transparent);
+}
+.stop, .ring, .dashes { position: absolute; left: 50%; top: 50%; }
+.stop { width: 78px; height: 84px; margin: -42px 0 0 -39px; padding-top: 9px; text-align: center; text-decoration: none; border-radius: 22px; will-change: transform; }
+.stop:focus-visible { outline-offset: -3px; }
+.stop svg {
+  display: block; width: 42px; height: 42px; margin: 0 auto; padding: 8px; border-radius: 13px;
+  background: var(--mist); fill: none; stroke: var(--navy); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+  transition: background .35s, stroke .35s;
+}
+.stop:hover svg { background: color-mix(in srgb, var(--c) 28%, var(--mist)); }
+.stop[aria-current] svg { background: var(--c); stroke: var(--i, #FFF); }
+.stop span { display: block; margin-top: 3px; font-size: 13px; line-height: 20px; color: var(--muted); }
+.stop[aria-current] span { color: var(--navy); font-weight: 600; }
+.ring { width: 78px; height: 84px; margin: -42px 0 0 -39px; border: 2.5px solid var(--blue); border-radius: 22px; }
+.dashes { width: 40px; height: 4px; margin: -2px 0 0 -20px; background: repeating-linear-gradient(90deg, var(--thread) 0 7px, transparent 7px 11px); }
+.github { margin-bottom: 22px; padding: 6px; border-radius: 50%; }
+.github svg { display: block; width: 26px; height: 26px; }
+.github:hover { color: var(--blue); }
+
+/* 每屏一种色卡颜色 */
+section { position: relative; height: 100vh; height: 100svh; scroll-snap-align: start; scroll-snap-stop: always; background: var(--bg); overflow: hidden; }
+.deep { color: #FFF; }
+.copy {
+  position: absolute; left: calc(var(--left) + clamp(28px, 4.6vw, 84px)); top: 50%; transform: translateY(-50%);
+  width: calc((100vw - var(--left)) * .385 - clamp(28px, 4.6vw, 84px));
+}
+h1, h2 { font-weight: 600; letter-spacing: -.02em; line-height: 1.16; white-space: nowrap; }
+h1 { font-size: min(4.4vw, 11vh); }
+h2 { font-size: min(5.1vw, 12vh); }
+.copy p, li { text-wrap: pretty; }
+.copy p { max-width: 23em; margin-top: 1.4em; font-size: clamp(17px, 1.4vw, 21px); }
+kbd { display: inline-block; min-width: 1.7em; margin-right: 3px; padding-inline: .35em; border: 1.5px solid currentColor; border-radius: 7px; font: inherit; font-size: .84em; line-height: 1.55; text-align: center; }
+.keys { white-space: nowrap; }
+.copy .try { margin-top: .8em; }
+.copy .go { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; margin-top: 2.2em; }
+.go span { white-space: nowrap; font-size: 14.5px; line-height: 1.55; }
+.button { flex: none; padding: .72em 1.6em; border-radius: 16px; background: var(--thread); color: var(--navy); font-weight: 600; text-decoration: none; transition: transform .25s var(--ease); }
+.button:hover { transform: translateY(-2px); }
+.button:active { transform: scale(.98); }
+.button.dark { background: var(--navy); color: #FFF; }
+.dark:focus-visible, #get a:focus-visible { outline-color: var(--navy); }
+ol { margin-top: 1.6em; padding-left: 1.4em; font-size: clamp(16px, 1.25vw, 19px); }
+li { padding-left: .3em; }
+li + li { margin-top: .6em; }
+li::marker { font-weight: 600; }
+footer { position: absolute; left: calc(var(--left) + clamp(28px, 4.6vw, 84px)); right: 44px; bottom: 34px; display: flex; flex-wrap: wrap; gap: 2px 24px; font-size: 14px; }
+footer a { text-underline-offset: .2em; text-decoration-thickness: 1px; }
+.note { position: absolute; right: 38px; bottom: 34px; font-size: 13px; opacity: .8; }
+.usage { position: absolute; left: calc(var(--left) + clamp(28px, 4.6vw, 84px)); bottom: 32px; font-size: 16px; }
+.usage b { margin-inline: 2px; color: var(--thread); font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.replay {
+  position: fixed; z-index: 2; right: 38px; bottom: 32px; padding: 6px 16px; border-radius: 12px;
+  background: rgb(255 255 255 / .92); color: var(--navy); font-size: 14px; cursor: pointer;
+}
+
+/* 演示舞台：窗口是真的 DOM，坐标由 main.js 给出 */
+.stage { position: fixed; z-index: 1; left: calc(var(--left) + (100vw - var(--left)) * .41); right: 38px; top: 40px; bottom: 40px; pointer-events: none; }
+.canvas { position: absolute; left: 50%; top: 50%; transform-origin: 0 0; font-size: 14px; line-height: 1.6; color: var(--navy); visibility: hidden; }
+.canvas.ready { visibility: visible; }
+.canvas > * { position: absolute; left: 0; top: 0; }
+.host, .win { transition: transform .9s var(--ease), width .9s var(--ease), height .9s var(--ease), --z .9s var(--ease), opacity .18s; }
+.direct .host, .direct .win { transition: none; }
+.host { z-index: 4; background: #101820; border-radius: 22px; box-shadow: 0 30px 60px -18px rgb(19 41 75 / .55), 0 0 0 1px rgb(255 255 255 / .16); }
+.strip { position: absolute; left: 8px; top: 8px; bottom: 8px; width: 64px; background: #25282A; border-radius: 18px; }
+.strip > * { position: absolute; left: 12px; }
+.logo { top: 14px; left: 17px; width: 30px; height: 23px; }
+.dash { top: 48px; left: 17px; width: 30px; height: 3px; background: repeating-linear-gradient(90deg, var(--thread) 0 5px, transparent 5px 8.3px); }
+.app { width: 38px; height: 38px; margin-left: 1px; border-radius: 10px; cursor: pointer; pointer-events: auto; transition: transform .5s var(--ease), opacity .25s; }
+.app img { display: block; width: 100%; height: 100%; }
+.app.on { box-shadow: 0 0 0 2px #25282A, 0 0 0 4px #9FAEE5; }
+.app.off { opacity: 0; pointer-events: none; }
+.plus { width: 38px; height: 38px; margin-left: 1px; border: 1.6px dashed rgb(255 255 255 / .45); border-radius: 10px; transition: transform .5s var(--ease), background .2s; }
+.plus::before, .plus::after { content: ""; position: absolute; left: 10.4px; top: 16.4px; width: 14px; height: 2px; background: #FFF; border-radius: 1px; }
+.plus::after { transform: rotate(90deg); }
+.plus.hot { background: rgb(255 255 255 / .14); }
+.cog { left: 20px; bottom: 14px; width: 24px; height: 24px; color: rgb(255 255 255 / .6); }
+
+.win { overflow: hidden; background: #101820; border-radius: 15px; z-index: 1; }
+.win.loose { box-shadow: 0 22px 44px -14px rgb(19 41 75 / .5), 0 0 0 1px rgb(255 255 255 / .16); transition: transform 1.1s var(--ease), width 1.1s var(--ease), height 1.1s var(--ease), --z 1.1s var(--ease), opacity .4s; }
+.direct .win.loose { transition: none; }
+.lights { position: absolute; z-index: 1; left: 16px; top: 15px; width: 11px; height: 11px; border-radius: 50%; background: #FF5F57; box-shadow: 18px 0 #FEBC2E, 36px 0 #28C840; }
+.menu { z-index: 8; width: 178px; padding: 8px; background: #25282A; color: #FFF; border-radius: 16px; box-shadow: 0 18px 40px -10px rgb(0 0 0 / .6), 0 0 0 1px rgb(255 255 255 / .16); opacity: 0; scale: .6; transform-origin: 0 0; transition: opacity .15s, scale .35s var(--ease); }
+.menu.open { opacity: 1; scale: 1; }
+.menu p { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 9px; }
+.menu p.hot { background: rgb(255 255 255 / .16); }
+.menu img { width: 25px; height: 25px; }
+.menu small { display: block; margin-top: 6px; padding: 8px 12px 5px; border-top: 1px solid rgb(255 255 255 / .16); color: #9FAEE5; font-size: 12.5px; }
+.tip { z-index: 9; display: flex; align-items: center; opacity: 0; transition: opacity .12s, transform .3s var(--ease); }
+.tip.open { opacity: 1; }
+.tip svg { width: 20px; height: 26px; margin-right: -5px; z-index: 1; fill: none; stroke: var(--thread); stroke-width: 3.2; stroke-linecap: round; }
+.tip b { padding: 5px 13px; border-radius: 10px; background: #25282A; box-shadow: 0 0 0 1px rgb(255 255 255 / .22), 0 4px 12px rgb(0 0 0 / .4); color: #FFF; font-size: 13px; font-weight: 500; white-space: nowrap; }
+.ghost { z-index: 10; width: 48px; height: 48px; opacity: 0; filter: drop-shadow(0 8px 12px rgb(19 41 75 / .45)); }
+.cursor { z-index: 12; width: 25px; height: 29px; opacity: 0; transition: opacity .2s; filter: drop-shadow(0 2px 3px rgb(19 41 75 / .35)); }
+.cursor path { transform-origin: 3px 2px; transition: transform .1s; }
+.cursor.down path { transform: scale(.82); }
+.dmg { z-index: 6; display: flex; align-items: center; justify-content: space-evenly; background: #FFF; border-radius: 22px; box-shadow: 0 30px 60px -18px rgb(19 41 75 / .5); opacity: 0; transition: opacity .3s, transform .9s var(--ease); }
+.dmg figure { width: 26%; text-align: center; font-size: 17px; }
+.dmg figure > :first-child { display: block; width: 100%; }
+.dmg .path { width: 24%; margin-bottom: 30px; fill: none; stroke: var(--thread); stroke-width: 6; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 15 13; }
+
+@media (max-width: 900px) and (orientation: portrait) {
+  :root { --gap: 6px; --rail: 58px; --seam: 14px; --radius: 20px; }
+  body { font-size: 16px; }
+  .seam { left: calc(var(--gap) + var(--rail) - 6px); bottom: auto; height: calc((100% - 52px) / .54); scale: .54; transform-origin: 0 0; }
+  .home { margin-top: 16px; }
+  .home svg { width: 34px; height: 26px; }
+  .stop, .ring { width: 48px; height: 62px; margin: -31px 0 0 -24px; border-radius: 15px; }
+  .stop { padding-top: 6px; }
+  .stop svg { width: 32px; height: 32px; padding: 6px; border-radius: 10px; }
+  .stop span { font-size: 11.5px; line-height: 17px; margin-top: 2px; }
+  .ring { border-width: 2px; }
+  .dashes { width: 29px; margin-left: -14px; }
+  .github { margin-bottom: 12px; }
+  .copy { left: calc(var(--left) + 22px); top: 7.5svh; width: auto; right: 26px; transform: none; }
+  h1 { font-size: min(9.4vw, 6.4vh); }
+  h2 { font-size: min(11.5vw, 7vh); }
+  .copy p { margin-top: .9em; font-size: 16px; }
+  .copy .go { margin-top: 1.3em; gap: 8px 14px; }
+  .go span { font-size: 12.5px; }
+  .button { padding: .65em 1.15em; border-radius: 13px; }
+  ol { margin-top: 1em; font-size: 15px; line-height: 1.6; }
+  .stage { left: calc(var(--left) + 12px); right: 18px; top: 45svh; bottom: 58px; }
+  footer { left: calc(var(--left) + 22px); right: 22px; bottom: 18px; gap: 0 14px; font-size: 12px; }
+  .note { left: calc(var(--left) + 22px); right: 22px; bottom: 18px; font-size: 11.5px; line-height: 1.55; }
+  .usage { left: calc(var(--left) + 22px); bottom: 58px; font-size: 14px; }
+  .usage b { font-size: 21px; }
+  .replay { right: 20px; bottom: 18px; }
+}
+
+/* 竖屏小手机放不下安装画面，只留步骤 */
+@media (max-width: 900px) and (orientation: portrait) and (max-height: 760px) {
+  [data-screen=get] .stage { opacity: 0; }
+  ol { font-size: 14px; }
+  #get .go span { display: none; }
+}
+@media (max-width: 900px) and (orientation: portrait) and (max-height: 640px) { .go span { display: none; } }
+/* 横放的手机 */
+@media (orientation: landscape) and (max-height: 520px) {
+  body { font-size: 14px; }
+  .home { margin-top: 14px; }
+  .github { margin-bottom: 10px; }
+  .copy p, ol { font-size: 14px; line-height: 1.55; }
+  .copy .go { margin-top: 1.2em; }
+  .go span { font-size: 12px; }
+  #get .go span { display: none; }
+  #get h2 { font-size: 30px; }
+  ol { margin-top: .8em; }
+  .stage { top: 24px; bottom: 24px; }
+  footer, .usage, .note { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; }
+}
