@@ -15,7 +15,7 @@ enum HostMode: Equatable {
 @MainActor
 protocol StitchControllerDelegate: AnyObject {
     func stitchDidChange()
-    func stitchApplyHost(mode: HostMode, appKitFrame: CGRect?)
+    func stitchApplyHost(mode: HostMode, frame: CGRect?, dragging: Bool)
     /// 把底板排到指定窗口正下方。
     func stitchOrderHost(below windowNumber: Int)
     var stitchPanel: NSPanel { get }
@@ -56,7 +56,11 @@ final class StitchController {
     private var followedID: String?
     private var isScanning = false
     private var needsRescan = false
-    private var isDraggingHost = false
+    private var hostDrag: (window: AXRef, positions: LatestFrame<CGPoint>)?
+    private var isDraggingHost: Bool { hostDrag != nil }
+    private var isDraggingWindow: Bool {
+        isDraggingHost || (mode == .stitched && followedID != nil && NSEvent.pressedMouseButtons & 1 != 0)
+    }
     private var lastMove: TimeInterval = 0
     private var visibilityChecks = 0
     /// 只有主动请求的应用才需要移交焦点，外部切换只跟随系统前台。
@@ -162,7 +166,7 @@ final class StitchController {
         if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
         inputMonitor = nil
         mouseMonitor.stop()
-        follow.stop()
+        stopFollowing()
         stageTask?.cancel()
         hiddenByUs.forEach { NSRunningApplication(processIdentifier: $0)?.unhide() }
         hiddenByUs.removeAll()
@@ -265,7 +269,7 @@ final class StitchController {
     private func activateFallback() {
         activeID = nil
         clientFrame = nil
-        follow.stop()
+        stopFollowing()
         if let next = apps.first(where: canShow) {
             activate(next.id)
         } else {
@@ -281,7 +285,8 @@ final class StitchController {
 
     /// 应用自行显示、最小化或进入全屏后，让底板状态与之一致。
     private func reconcileActive() {
-        guard !isGrouping else { return }
+        // 拖动时避免在主线程等待目标应用响应可见性查询。
+        guard !isGrouping, !isDraggingWindow else { return }
         updateStageMode()
         if groupExisting, !isSwitching, let activeID, let current = snapshots[activeID],
            current.window != nil, NSWorkspace.shared.frontmostApplication?.processIdentifier == current.pid {
@@ -442,8 +447,7 @@ final class StitchController {
         sharedOrigin = target.origin
         clientFrame = target
         lastMove = 0
-        followedID = nil
-        follow.stop()
+        stopFollowing()
         if mode == .stitched { applyHost() }
         actionQueue.async {
             // 主动切换已预排窗口，外部切换只同步尺寸和位置。
@@ -470,13 +474,18 @@ final class StitchController {
         hide(grouped.keys.filter { $0 != pid && !hiddenByUs.contains($0) })
     }
 
-    private func attachHost(to window: AppWindow) {
-        let frame = AX.frame(window.ref.element) ?? window.frame
+    private func attachHost(to window: AppWindow, frame: CGRect) {
         clientFrame = frame
         setMode(.stitched)
         followedID = activeID
         knownSize = frame.size
         follow.start(window.ref)
+    }
+
+    private func stopFollowing() {
+        hostDrag = nil
+        followedID = nil
+        follow.stop()
     }
 
     /// 应用以原尺寸显示在当前桌面时，把底板排到它正下方；否则收起底板。
@@ -490,7 +499,7 @@ final class StitchController {
             guard !self.isGrouping, !self.isSwitching, self.activeID == id,
                   let snapshot = self.snapshots[id], let window = snapshot.window else { return }
             // 移动过程中两个接口读到的位置不同步，等停下来再判断。
-            if self.isDraggingHost || ProcessInfo.processInfo.systemUptime - self.lastMove < 0.5 {
+            if self.isDraggingWindow || ProcessInfo.processInfo.systemUptime - self.lastMove < 0.5 {
                 self.checkVisibility(delays: [0.3])
                 return
             }
@@ -499,7 +508,7 @@ final class StitchController {
             let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
             if self.restoreStageIfNeeded(snapshot, shown: shown, host: host, front: front) { return }
             if let number = shown.client {
-                if self.mode != .stitched || self.followedID != id { self.attachHost(to: window) }
+                if self.mode != .stitched || self.followedID != id { self.attachHost(to: window, frame: frame) }
                 self.follow.setWindowNumber(number)
                 self.delegate?.stitchOrderHost(below: number)
                 // 新窗口确实在台前且底板已就位，才隐藏同组的其他应用。
@@ -565,7 +574,7 @@ final class StitchController {
 
     private func hideHost() {
         rememberCurrentSize()
-        follow.stop()
+        stopFollowing()
         setMode(.hidden)
     }
 
@@ -578,9 +587,9 @@ final class StitchController {
         applyHost()
     }
 
-    private func applyHost() {
-        let frame = mode == .stitched ? clientFrame.map { Screens.toAppKit(host(for: $0)) } : nil
-        delegate?.stitchApplyHost(mode: mode, appKitFrame: frame)
+    private func applyHost(dragging: Bool = false) {
+        let frame = mode == .stitched ? clientFrame.map(host(for:)) : nil
+        delegate?.stitchApplyHost(mode: mode, frame: frame, dragging: dragging)
     }
 
     /// 点击 Dock 图标或菜单栏「恢复窗口」。
@@ -757,8 +766,7 @@ final class StitchController {
         deferredActivation = nil
         stageParticipants = [ProcessInfo.processInfo.processIdentifier]
         if let front = NSWorkspace.shared.frontmostApplication { stageParticipants.insert(front.processIdentifier) }
-        follow.stop()
-        followedID = nil
+        stopFollowing()
         delegate?.stitchDidChange()
     }
 
@@ -817,16 +825,17 @@ final class StitchController {
 
     private func handleFollow(_ event: FollowLoop.Event) {
         // 旧窗口在交接期间可能失去辅助功能引用，底板仍要留给目标窗口。
-        guard !isSwitching, !isDraggingHost, mode == .stitched, followedID == activeID else { return }
+        guard !isSwitching, mode == .stitched, followedID == activeID else { return }
         switch event {
         case .zooming(let frame):
-            delegate?.stitchApplyHost(mode: .stitched, appKitFrame: Screens.toAppKit(host(for: frame)))
-        case .moved(let frame):
+            delegate?.stitchApplyHost(mode: .stitched, frame: host(for: frame), dragging: false)
+        case .moved(let frame, let dragging):
             sharedOrigin = frame.origin
             clientFrame = frame
             lastMove = ProcessInfo.processInfo.systemUptime
-            applyHost()
+            applyHost(dragging: dragging)
         case .settled(let frame):
+            guard !isDraggingHost, frame == clientFrame else { return }
             guard !fitClient(from: frame) else { return }
             rememberCurrentSize()
         case .minimized:
@@ -839,24 +848,27 @@ final class StitchController {
     }
 
     func beginHostDrag() {
-        guard mode == .stitched else { return }
-        isDraggingHost = true
-        follow.setPaused(true)
+        guard mode == .stitched, !isSwitching, let activeID, followedID == activeID,
+              let window = snapshots[activeID]?.window else { return }
+        hostDrag = (window.ref, LatestFrame())
+        follow.boost()
     }
 
+    /// 拖动底板时只向应用写入最新位置。底板跟随应用的实际移动，慢写入不会挡住位置采样。
     func dragHost(toAppKit frame: CGRect) {
-        guard isDraggingHost else { return }
-        let client = Metrics.layout.client(in: Screens.toAX(frame))
-        clientFrame = client
-        sharedOrigin = client.origin
-        applyHost()
-        follow.move(to: client.origin)
+        guard let hostDrag, !isSwitching else { return }
+        let origin = Metrics.layout.client(in: Screens.toAX(frame)).origin
+        guard hostDrag.positions.offer(origin) else { return }
+        actionQueue.async {
+            guard let point = hostDrag.positions.take() else { return }
+            AX.setPosition(point, of: hostDrag.window.element)
+        }
     }
 
     func endHostDrag() {
         guard isDraggingHost else { return }
-        isDraggingHost = false
-        follow.setPaused(false)
+        hostDrag = nil
+        actionQueue.async { [follow] in follow.boost() }
     }
 
     func screensChanged() {
@@ -944,8 +956,7 @@ final class StitchController {
         if wasActive {
             rememberCurrentSize()
             // 先停止跟随，避免底板和共用位置一起被拖到桌面。
-            follow.stop()
-            followedID = nil
+            stopFollowing()
             activeID = nil
             clientFrame = nil
         }

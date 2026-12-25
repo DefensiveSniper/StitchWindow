@@ -1,14 +1,12 @@
 import AppKit
 import ApplicationServices
+import StitchWindowCore
 
-/// 跟踪应用窗口位置。
-///
-/// 系统的 AXMoved 通知在窗口连续移动时不会逐帧送达，因此改为轮询：静止时低频，
-/// 检测到移动或鼠标拖动后切到高频。读写都在专用队列上，应用无响应时不会卡住界面。
+/// 平移通知与定时采样共用串行队列，窗口尺寸和拖动结束位置以辅助功能接口为准。
 final class FollowLoop: @unchecked Sendable {
     enum Event: Sendable {
         case zooming(CGRect)
-        case moved(CGRect)
+        case moved(CGRect, dragging: Bool)
         case settled(CGRect)
         case minimized
         case lost
@@ -20,6 +18,8 @@ final class FollowLoop: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "stitchwindow.follow", qos: .userInteractive)
     private let onEvent: @MainActor (Event) -> Void
+    private let motion: DispatchSourceUserDataOr
+    private let frames = LatestFrame<(Int, Event)>()
     /// 主线程上的当前代次。切换应用后，旧窗口残留的事件据此丢弃。
     @MainActor private var currentGeneration = 0
 
@@ -31,14 +31,20 @@ final class FollowLoop: @unchecked Sendable {
     private var lastChange: TimeInterval = 0
     private var fastUntil: TimeInterval = 0
     private var isFast = false
-    private var isPaused = false
     private var needsSettle = false
-    private var pendingPosition: CGPoint?
-    private var windowNumber: CGWindowID?
+    private var isTranslating = false
+    private var windowNumber: CGWindowID? {
+        didSet {
+            if oldValue != windowNumber { WindowMotion.observe(windowNumber, signal: motion) }
+        }
+    }
     private var transition: WindowZoom?
 
     init(onEvent: @escaping @MainActor (Event) -> Void) {
         self.onEvent = onEvent
+        motion = DispatchSource.makeUserDataOrSource(queue: queue)
+        motion.setEventHandler { [weak self] in self?.tick(motionOnly: true) }
+        motion.activate()
     }
 
     @MainActor func start(_ ref: AXRef) {
@@ -50,8 +56,7 @@ final class FollowLoop: @unchecked Sendable {
             target = ref.element
             lastFrame = nil
             needsSettle = false
-            isPaused = false
-            pendingPosition = nil
+            isTranslating = false
             windowNumber = nil
             schedule(fast: true)
             fastUntil = now + 0.5
@@ -63,6 +68,7 @@ final class FollowLoop: @unchecked Sendable {
         queue.async { [self] in
             transition = nil
             target = nil
+            windowNumber = nil
             timer?.cancel()
             timer = nil
         }
@@ -91,33 +97,6 @@ final class FollowLoop: @unchecked Sendable {
         }
     }
 
-    /// 拖动底板时由底板带动应用，暂停反向跟随。
-    func setPaused(_ paused: Bool) {
-        queue.async { [self] in
-            isPaused = paused
-            if !paused {
-                needsSettle = true
-                lastChange = now
-                fastUntil = now + 0.5
-                if target != nil { schedule(fast: true) }
-            }
-        }
-    }
-
-    /// 只保留最新位置，应用响应慢时跳过中间帧。
-    func move(to point: CGPoint) {
-        queue.async { [self] in
-            let isScheduled = pendingPosition != nil
-            pendingPosition = point
-            guard !isScheduled else { return }
-            queue.async { [self] in
-                guard let point = pendingPosition else { return }
-                pendingPosition = nil
-                if let target { AX.setPosition(point, of: target) }
-            }
-        }
-    }
-
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     private func schedule(fast: Bool) {
@@ -131,9 +110,10 @@ final class FollowLoop: @unchecked Sendable {
         timer = source
     }
 
-    private func tick() {
-        guard let target, !isPaused else { return }
+    private func tick(motionOnly: Bool = false) {
+        guard let target else { return }
         if let transition {
+            guard !motionOnly else { return }
             emit(.zooming(transition.advance()))
             if transition.finished {
                 self.transition = nil
@@ -141,49 +121,55 @@ final class FollowLoop: @unchecked Sendable {
             }
             return
         }
-        let isDragging = NSEvent.pressedMouseButtons & 1 != 0
-        guard let frame = (isDragging ? systemFrame() : nil) ?? AX.frame(target) else {
+        let buttons = NSEvent.pressedMouseButtons
+        let translation = buttons & 1 != 0 ? systemFrame() : nil
+        if motionOnly, translation == nil { return }
+        guard let frame = translation ?? AX.frame(target) else {
             emit(.lost)
             self.target = nil
+            windowNumber = nil
             timer?.cancel()
             timer = nil
             return
         }
-        if frame != lastFrame {
+        // 松手时即使坐标相同，也要让 AppKit 接管底板的最终位置。
+        if frame != lastFrame || (isTranslating && translation == nil) {
+            isTranslating = translation != nil
             lastFrame = frame
             lastChange = now
             fastUntil = now + 0.5
             needsSettle = true
             if !isFast { schedule(fast: true) }
-            emit(.moved(frame))
-        } else if needsSettle, now - lastChange > Self.settleDelay, NSEvent.pressedMouseButtons == 0 {
+            emit(.moved(frame, dragging: isTranslating))
+        } else if needsSettle, now - lastChange > Self.settleDelay, buttons == 0 {
             needsSettle = false
             emit(.settled(frame))
-        } else if isFast, now > fastUntil {
+        } else if isFast, now > fastUntil, !isTranslating {
             schedule(fast: false)
         }
-        if !isFast, AX.bool(target, kAXMinimizedAttribute) {
+        if !isFast, buttons == 0, AX.bool(target, kAXMinimizedAttribute) {
             emit(.minimized)
         }
     }
 
     private func systemFrame() -> CGRect? {
         // 仅在平移时取系统位置，避免把台前调度的缩略图当成真实窗口。
-        guard let windowNumber else { return nil }
-        var id = UnsafeRawPointer(bitPattern: UInt(windowNumber))
-        guard let ids = CFArrayCreate(nil, &id, 1, nil),
-              let info = (CGWindowListCreateDescriptionFromArray(ids) as? [[String: Any]])?.first,
-              let bounds = info[kCGWindowBounds as String] as? NSDictionary,
-              let frame = CGRect(dictionaryRepresentation: bounds), frame.size == lastFrame?.size else {
-            return nil
-        }
+        guard let windowNumber, let frame = WindowMotion.frame(of: windowNumber),
+              frame.size == lastFrame?.size else { return nil }
         return frame
     }
 
     private func emit(_ event: Event) {
         let source = generation
-        DispatchQueue.main.async { [self] in
-            MainActor.assumeIsolated {
+        switch event {
+        case .moved, .zooming:
+            guard frames.offer((source, event)) else { return }
+            DispatchQueue.main.async { [self] in
+                guard let (generation, frame) = frames.take(), generation == currentGeneration else { return }
+                onEvent(frame)
+            }
+        case .settled, .minimized, .lost:
+            DispatchQueue.main.async { [self] in
                 if source == currentGeneration { onEvent(event) }
             }
         }

@@ -42,6 +42,7 @@ final class HostPanelController {
     private let rail: RailView
     private let welcome: WelcomeView
     private var addPanel: AddPanel?
+    private var serverOrigin: CGPoint?
 
     init(controller: StitchController, actions: RailViewDelegate) {
         self.controller = controller
@@ -64,8 +65,6 @@ final class HostPanelController {
         panel.level = .normal
         panel.isReleasedWhenClosed = false
         panel.animationBehavior = .none
-        // 平时前台是被拼接的应用，不打开这一项就看不到侧栏图标的名称提示。
-        panel.allowsToolTipsWhenApplicationIsInactive = true
         // 台前调度按应用分组；允许加入其他应用的分组，底板才能和应用同时显示。
         panel.collectionBehavior = [.canJoinAllApplications, .fullScreenNone]
         panel.contentView = plate
@@ -90,6 +89,7 @@ final class HostPanelController {
     func showAddPanel(chooseOther: @escaping () -> Void) {
         guard addPanel == nil, panel.isVisible, !controller.isGrouping else { return }
         rail.revealAddButton()
+        rail.nameTag.hide()
         let opened = AddPanel(
             host: panel.frame, hosted: controller.apps.map(\.id), palette: .current(controller.preferences.theme),
             rail: AddPanel.Rail(
@@ -117,17 +117,34 @@ final class HostPanelController {
         plate.opening = isNeeded ? welcome.frame.insetBy(dx: 2, dy: 2) : nil
     }
 
-    func apply(mode: HostMode, frame: CGRect?) {
+    /// 坐标从主屏左上角起算。平移时直接更新底板，调整大小时交给 AppKit 重新布局。
+    func apply(mode: HostMode, frame: CGRect?, dragging: Bool) {
+        if mode == .stitched, dragging, let frame, panel.isVisible, frame.size == panel.frame.size,
+           WindowMotion.moveHost(panel, to: frame.origin) {
+            if serverOrigin == nil {
+                addPanel?.hostChanged(to: nil)
+                rail.nameTag.hostChanged(to: nil)
+            }
+            serverOrigin = frame.origin
+            return
+        }
         welcome.isHidden = mode != .standalone
         defer {
+            serverOrigin = nil
             addPanel?.hostChanged(to: panel.isVisible ? panel.frame : nil)
+            rail.nameTag.hostChanged(to: panel.isVisible ? panel.frame : nil)
             updateOpening()
         }
         switch mode {
         case .hidden:
             panel.orderOut(nil)
         case .stitched:
-            guard let frame else { return }
+            guard let target = frame else { return }
+            let frame = Screens.toAppKit(target)
+            // 拖回起点或切换到同位置的窗口时，AppKit 的缓存可能与目标相同，仍需复位底板。
+            if let serverOrigin, serverOrigin != target.origin, panel.frame == frame {
+                _ = WindowMotion.moveHost(panel, to: target.origin)
+            }
             if panel.frame != frame {
                 let isResized = panel.frame.size != frame.size
                 panel.setFrame(frame, display: false)
@@ -183,7 +200,7 @@ final class HostPanelController {
 final class BackplateView: PlateView {
     var palette = Palette.light { didSet { needsDisplay = true } }
     private let controller: StitchController
-    private var dragOrigin: (mouse: NSPoint, window: NSPoint)?
+    private var grabOffset: NSPoint?
 
     init(controller: StitchController) {
         self.controller = controller
@@ -220,19 +237,16 @@ final class BackplateView: PlateView {
 
     override func mouseDown(with event: NSEvent) {
         super.mouseDown(with: event)
-        guard let window else { return }
-        dragOrigin = (NSEvent.mouseLocation, window.frame.origin)
+        // 以按下事件的抓取点为准，主线程忙时指针可能已经移开。
+        grabOffset = event.locationInWindow
         controller.beginHostDrag()
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let window, let dragOrigin else { return }
+        guard let window, let grabOffset else { return }
         opening = nil
         let mouse = NSEvent.mouseLocation
-        let origin = NSPoint(
-            x: dragOrigin.window.x + mouse.x - dragOrigin.mouse.x,
-            y: dragOrigin.window.y + mouse.y - dragOrigin.mouse.y
-        )
+        let origin = NSPoint(x: mouse.x - grabOffset.x, y: mouse.y - grabOffset.y)
         if controller.mode == .stitched {
             controller.dragHost(toAppKit: NSRect(origin: origin, size: window.frame.size))
         } else {
@@ -241,7 +255,7 @@ final class BackplateView: PlateView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        dragOrigin = nil
+        grabOffset = nil
         controller.endHostDrag()
     }
 }

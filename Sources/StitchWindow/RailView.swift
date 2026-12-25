@@ -17,6 +17,9 @@ class RailCell: PlateView {
 
     var palette = Palette.light
     var onClick: (() -> Void)?
+    /// 悬停时显示的名称。
+    fileprivate var name: String { "" }
+    fileprivate var onHover: ((RailCell, Bool) -> Void)?
     fileprivate let tile = CALayer()
     fileprivate var isHovering = false { didSet { if isHovering != oldValue { hoverChanged() } } }
     private var hoverArea: NSTrackingArea?
@@ -60,7 +63,6 @@ class RailCell: PlateView {
 
     private static let hoverScale: CGFloat = 1.2
 
-    /// 只更换自己的区域，名称提示用的是系统另外添加的区域。
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let hoverArea { removeTrackingArea(hoverArea) }
@@ -79,6 +81,7 @@ class RailCell: PlateView {
     }
 
     private func hoverChanged() {
+        onHover?(self, isHovering)
         let scale = isHovering ? Self.hoverScale : 1
         let transform = CATransform3DMakeScale(scale, scale, 1)
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
@@ -113,15 +116,17 @@ class RailCell: PlateView {
 /// 侧栏自己的按钮。外形与应用图标同样大小、同样圆角。
 final class IconCell: RailCell {
     private let symbol: String
+    private let title: String
+    fileprivate override var name: String { title }
     private let isDashed: Bool
     private let shape = CAShapeLayer()
     private let glyph = CALayer()
 
     init(symbol: String, title: String, isDashed: Bool = false) {
         self.symbol = symbol
+        self.title = title
         self.isDashed = isDashed
         super.init(frame: .zero)
-        toolTip = title
         setAccessibilityLabel(title)
         let inset = (tile.bounds.width - Self.glyphSize) / 2
         shape.path = CGPath(
@@ -155,6 +160,7 @@ final class AppCell: RailCell {
     static let height: CGFloat = 60
 
     private(set) var app: HostedApp
+    fileprivate override var name: String { app.name }
     var isActive = false
     var onDrag: ((AppCell, NSEvent) -> Void)?
     var onDrop: ((AppCell, NSEvent) -> Void)?
@@ -183,7 +189,6 @@ final class AppCell: RailCell {
         self.app = app
         self.icon = icon
         let label = app.badge.map { "\(app.name)，\($0) 条未读" } ?? app.name
-        toolTip = label
         setAccessibilityLabel(label)
         withoutAnimation(updateTile)
     }
@@ -248,6 +253,7 @@ final class AppCell: RailCell {
 
     /// 菜单不挂在底板上弹出，否则系统会把底板提到应用窗口上方。
     private func popUpMenu() {
+        onHover?(self, false)
         makeMenu?().popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
 
@@ -317,6 +323,7 @@ final class RailView: PlateView {
         scroll.documentView = list
         list.addSubview(add)
         [logo, scroll, settings].forEach(addSubview)
+        [add, settings].forEach(showName)
 
         add.onClick = { [weak self] in self?.delegate?.railShowApps() }
         settings.onClick = { [weak self] in self?.delegate?.railShowSettings() }
@@ -332,6 +339,16 @@ final class RailView: PlateView {
     }
 
     override func scrollWheel(with event: NSEvent) { scroll.scrollWheel(with: event) }
+
+    let nameTag = NameTag()
+
+    private func showName(_ cell: RailCell) {
+        cell.onHover = { [weak self] cell, isHovering in
+            guard let self else { return }
+            if isHovering, self.drag == nil { self.nameTag.show(cell.name, for: cell, palette: self.palette) }
+            else { self.nameTag.hide(for: cell) }
+        }
+    }
 
     /// 指针是否在侧栏上。
     private(set) var isHovering = false { didSet { if isHovering != oldValue { onHoverChange?() } } }
@@ -441,6 +458,7 @@ final class RailView: PlateView {
 
     private func makeCell(_ app: HostedApp) -> AppCell {
         let cell = AppCell(app: app)
+        showName(cell)
         let id = app.id
         cell.onClick = { [weak self] in self?.controller.activate(id) }
         cell.makeMenu = { [weak self] in self?.menu(for: id) ?? NSMenu() }
@@ -500,6 +518,7 @@ final class RailView: PlateView {
             let preview = RailDragPreview(image: controller.icon(for: cell.app), palette: palette, stage: controller.stageEnabled)
             drag = Drag(cell: cell, plan: DragReorder(source: index, count: cells.count), grab: grab, preview: preview)
             cell.tile.isHidden = true
+            nameTag.hide()
             clock.start()
         }
         guard var drag else { return }

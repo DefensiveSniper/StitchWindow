@@ -84,8 +84,8 @@ extension AppDelegate: StitchControllerDelegate {
         dialogs.reload()
     }
 
-    func stitchApplyHost(mode: HostMode, appKitFrame: CGRect?) {
-        host.apply(mode: mode, frame: appKitFrame)
+    func stitchApplyHost(mode: HostMode, frame: CGRect?, dragging: Bool) {
+        host.apply(mode: mode, frame: frame, dragging: dragging)
     }
 
     func stitchOrderHost(below windowNumber: Int) {
