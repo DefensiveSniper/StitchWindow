@@ -176,10 +176,16 @@ enum StageGrouper {
         let app: NSRunningApplication
         let window: AXUIElement
         let id: Int
+
+        func fits(inside frame: CGRect) -> Bool {
+            guard app.isHidden, AX.windowID(window) == id, let bounds = AX.frame(window) else { return false }
+            return frame.contains(bounds)
+        }
     }
 
     /// 缩略图只露出组内靠前的窗口。动画期间重新选择可操作的成员，按整组进度计时。
-    static func join(_ members: [Member], host: NSPanel, permitted: Set<Int>, restoring: Bool) async {
+    static func join(_ members: [Member], host: NSPanel, permitted: Set<Int>, restoring: Bool,
+                     preserving other: Member?) async {
         for item in members where !restoring {
             guard !Task.isCancelled, enabled else { return }
             if item.app.isHidden { item.app.unhide() }
@@ -191,6 +197,7 @@ enum StageGrouper {
         var cooldown = 0
         var stable = 0
         while idle < 36, !Task.isCancelled, enabled {
+            let locating = members.count == 1 && !restoring && idle < 4 && cooldown == 0
             let list = windows()
             if onStage(host, in: list) {
                 let pending = members.filter { item in
@@ -199,6 +206,8 @@ enum StageGrouper {
                           let frame = AX.frame(item.window) else { return true }
                     return !member.frame.isClose(to: frame, within: 4)
                 }
+                // 与底板同台的单窗会在返回后再次核对编号，只有合组动画需要等待稳定。
+                if locating, pending.isEmpty { return }
                 if pending.count < fewestPending {
                     fewestPending = pending.count
                     idle = 0
@@ -218,7 +227,8 @@ enum StageGrouper {
                        let frame = AX.frame(item.window), AX.windowID(item.window) == item.id,
                        list.contains(where: { $0.id == item.id && $0.frame.isClose(to: frame, within: 4) }),
                        await joinNext([(host.windowNumber, getpid())], in: list, previous: previous,
-                                      permitted: permitted.union([host.windowNumber])) {
+                                      permitted: permitted.union([host.windowNumber]),
+                                      preserving: other?.fits(inside: frame) == true ? other : nil) {
                         cooldown = 10
                     }
                 } else if idle == 0 || idle == 10 { host.orderFrontRegardless() }
@@ -226,15 +236,14 @@ enum StageGrouper {
             previous = list
             idle += 1
             cooldown = max(0, cooldown - 1)
-            // 单窗刚取消隐藏时按帧确认缩略图位置，发出合组事件后沿用系统动画的等待间隔。
-            let locating = members.count == 1 && !restoring && idle <= 4 && cooldown == 0 && stable == 0
-            try? await Task.sleep(nanoseconds: locating ? 16_000_000 : 65_000_000)
+            try? await Task.sleep(nanoseconds: locating && cooldown == 0 ? 16_000_000 : 65_000_000)
         }
     }
 
     /// 只点击位置稳定且成员均已获准的缩略图，一次点击后等待系统重新排列。
     private static func joinNext(_ pending: [(id: Int, pid: pid_t)], in list: [Window],
-                                 previous: [Window], permitted: Set<Int>) async -> Bool {
+                                 previous: [Window], permitted: Set<Int>,
+                                 preserving other: Member? = nil) async -> Bool {
         guard let strip = Strip() else { return false }
         for item in pending {
             guard let member = list.first(where: { $0.id == item.id && $0.pid == item.pid }),
@@ -243,6 +252,11 @@ enum StageGrouper {
                   let ids = AX.value(pile, "AXWindowsIDs") as? [Int],
                   ids.contains(item.id), ids.allSatisfy(permitted.contains),
                   let overlay = receiver(member, pile: pile, windows: list, manager: strip.pid) else { continue }
+            // 单窗合组时系统可能新建组。点按期间让原组保持两个成员，抬起后恢复隐藏。
+            guard !Task.isCancelled, NSEvent.pressedMouseButtons == 0 else { return false }
+            let sibling = other?.app.isHidden == true ? other : nil
+            if let sibling { AX.raise(sibling.window) }
+            defer { if let sibling, !sibling.app.isActive { sibling.app.hide() } }
             return await shiftClick(overlay, pile: pile, members: ids)
         }
         return false

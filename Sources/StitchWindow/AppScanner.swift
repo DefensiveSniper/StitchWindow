@@ -13,6 +13,16 @@ struct AppWindow: Sendable {
     let ref: AXRef
     let frame: CGRect
     let isMinimized: Bool
+    let number: Int?
+    let minimizeButton: AXRef?
+    let isSingleStandardWindow: Bool
+
+    /// 隐藏时窗口引用可能失效，标题栏控件仍可指向原窗口。只接受隐藏前的系统窗口编号。
+    func windowWhileHidden() -> AXUIElement? {
+        guard let number, let minimizeButton, let window = AX.element(minimizeButton.element, kAXWindowAttribute),
+              AX.windowID(window) == number else { return nil }
+        return window
+    }
 }
 
 enum AppScanner {
@@ -71,7 +81,8 @@ enum AppScanner {
 
     private static func window(of target: Target) -> AppWindow? {
         let app = AX.application(target.pid)
-        let windows = AX.elements(app, kAXWindowsAttribute).filter(isHostable)
+        let all = AX.elements(app, kAXWindowsAttribute)
+        let windows = all.filter(isHostable)
         let main = AX.value(app, kAXMainWindowAttribute)
         let chosen = windows.first { element in target.current.map { CFEqual($0.element, element) } ?? false }
             ?? windows.first { element in main.map { CFEqual($0, element) } ?? false }
@@ -86,7 +97,10 @@ enum AppScanner {
         return AppWindow(
             ref: AXRef(element: element),
             frame: frame,
-            isMinimized: AX.bool(element, kAXMinimizedAttribute)
+            isMinimized: AX.bool(element, kAXMinimizedAttribute),
+            number: AX.windowID(element),
+            minimizeButton: AX.element(element, kAXMinimizeButtonAttribute).map(AXRef.init),
+            isSingleStandardWindow: all.count == 1 && AX.string(element, kAXSubroleAttribute) == kAXStandardWindowSubrole
         )
     }
 }

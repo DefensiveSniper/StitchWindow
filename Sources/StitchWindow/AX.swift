@@ -40,6 +40,13 @@ enum AX {
         (value(element, attribute) as? NSNumber)?.boolValue ?? false
     }
 
+    static func element(_ owner: AXUIElement, _ attribute: String) -> AXUIElement? {
+        guard let item = value(owner, attribute), CFGetTypeID(item) == AXUIElementGetTypeID() else { return nil }
+        let element = item as! AXUIElement
+        AXUIElementSetMessagingTimeout(element, timeout)
+        return element
+    }
+
     static func elements(_ element: AXUIElement, _ attribute: String) -> [AXUIElement] {
         let items = value(element, attribute) as? [AnyObject] ?? []
         return items.compactMap { item in
