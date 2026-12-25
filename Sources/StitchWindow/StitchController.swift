@@ -1025,6 +1025,37 @@ final class StitchController {
 
     // MARK: - 设置
 
+    private(set) lazy var updates = UpdateChecker { [weak self] in self?.updatesChanged() }
+
+    func setChecksForUpdates(_ enabled: Bool) {
+        preferences.checksForUpdates = enabled
+        save()
+        updates.setAutomatic(enabled)
+        delegate?.stitchDidChange()
+    }
+
+    private(set) lazy var usage = UsageReporter(
+        load: { [weak self] in self?.preferences.usagePing },
+        save: { [weak self] ping in
+            self?.preferences.usagePing = ping
+            self?.save()
+        }
+    )
+
+    /// 关闭时一并删除当天的标识。
+    func setSharesUsage(_ enabled: Bool) {
+        preferences.sharesUsage = enabled
+        if !enabled { preferences.usagePing = nil }
+        save()
+        usage.setEnabled(enabled)
+        delegate?.stitchDidChange()
+    }
+
+    private func updatesChanged() {
+        delegate?.stitchDidChange()
+        if let problem = updates.problem, case .available = updates.state { delegate?.stitchShowNotice(problem) }
+    }
+
     func setTheme(_ theme: Theme) {
         preferences.theme = theme
         save()

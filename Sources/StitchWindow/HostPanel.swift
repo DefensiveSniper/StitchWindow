@@ -20,7 +20,7 @@ final class HostPanel: NSPanel {
         } else if event.type == .leftMouseDown, contentView?.hitTest(event.locationInWindow) is AppCell {
             // 松开鼠标时系统可能先把底板提到最前，按下时就让它留在普通窗口下方。
             level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
-        } else if event.type == .leftMouseDown, isBacking(), contentView?.hitTest(event.locationInWindow) is IconCell {
+        } else if event.type == .leftMouseDown, isBacking(), contentView?.hitTest(event.locationInWindow) is RailCell {
             level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
             isPressingButton = true
         } else if event.type == .leftMouseUp, isPressingButton {
@@ -41,7 +41,7 @@ final class HostPanelController {
     private let plate: BackplateView
     private let rail: RailView
     private let welcome: WelcomeView
-    private var addPanel: AddPanel?
+    private var growth: GrowthPanel?
     private var serverOrigin: CGPoint?
 
     init(controller: StitchController, actions: RailViewDelegate) {
@@ -87,27 +87,51 @@ final class HostPanelController {
 
     /// 从新增按钮长出应用列表。`chooseOther` 在用户要选择未运行的应用时调用。
     func showAddPanel(chooseOther: @escaping () -> Void) {
-        guard addPanel == nil, panel.isVisible, !controller.isGrouping else { return }
         rail.revealAddButton()
-        rail.nameTag.hide()
-        let opened = AddPanel(
-            host: panel.frame, hosted: controller.apps.map(\.id), palette: .current(controller.preferences.theme),
-            rail: AddPanel.Rail(
-                button: { [rail] in rail.addButtonCenter },
-                insert: { [rail] in rail.insert($0, url: $1) },
-                land: { [rail] in rail.land() }
-            ),
-            onChooseOther: chooseOther,
-            onClose: { [weak self] in
-                self?.rail.isAddButtonHidden = false
-                self?.addPanel = nil
-                self?.controller.onEscape = nil
+        present(from: rail.add) { [rail, controller, panel] onClose in
+            AddPanel(
+                host: panel.frame, hosted: controller.apps.map(\.id), palette: .current(controller.preferences.theme),
+                rail: AddPanel.Rail(
+                    button: { rail.center(of: rail.add) },
+                    insert: { rail.insert($0, url: $1) },
+                    land: { rail.land() }
+                ),
+                onChooseOther: chooseOther, onClose: onClose
+            )
+        }
+    }
+
+    /// 从更新按钮长出新版本的说明。
+    func showUpdate() {
+        guard case .available(let release) = controller.updates.state else { return }
+        present(from: rail.update) { [rail, controller, panel] onClose in
+            let palette = Palette.current(controller.preferences.theme)
+            let card = UpdateCard(release: release, problem: controller.updates.problem, palette: palette)
+            let opened = GrowthPanel(
+                title: "更新", host: panel.frame, palette: palette, width: UpdateCard.width, content: card, showsPlus: false,
+                button: { rail.center(of: rail.update) }, onClose: onClose
+            )
+            card.onLater = { [weak opened] in opened?.close() }
+            card.onInstall = { [weak opened] in
+                opened?.close()
+                controller.updates.install()
             }
-        )
-        addPanel = opened
+            return opened
+        }
+    }
+
+    private func present(from cell: RailCell, make: (_ onClose: @escaping () -> Void) -> GrowthPanel) {
+        guard growth == nil, panel.isVisible, !controller.isGrouping else { return }
+        rail.nameTag.hide()
+        let opened = make { [weak self] in
+            self?.rail.setHidden(false, cell)
+            self?.growth = nil
+            self?.controller.onEscape = nil
+        }
+        growth = opened
         controller.onEscape = { [weak opened] in opened?.close() }
         opened.open()
-        rail.isAddButtonHidden = true
+        rail.setHidden(true, cell)
     }
 
     /// 按下侧栏时，系统会先把底板提到应用窗口前面，下一帧才能排回去。
@@ -122,7 +146,7 @@ final class HostPanelController {
         if mode == .stitched, dragging, let frame, panel.isVisible, frame.size == panel.frame.size,
            WindowMotion.moveHost(panel, to: frame.origin) {
             if serverOrigin == nil {
-                addPanel?.hostChanged(to: nil)
+                growth?.hostChanged(to: nil)
                 rail.nameTag.hostChanged(to: nil)
             }
             serverOrigin = frame.origin
@@ -131,7 +155,7 @@ final class HostPanelController {
         welcome.isHidden = mode != .standalone
         defer {
             serverOrigin = nil
-            addPanel?.hostChanged(to: panel.isVisible ? panel.frame : nil)
+            growth?.hostChanged(to: panel.isVisible ? panel.frame : nil)
             rail.nameTag.hostChanged(to: panel.isVisible ? panel.frame : nil)
             updateOpening()
         }

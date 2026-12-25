@@ -19,7 +19,13 @@ final class SettingsView: NSView {
         }
 
         /// 窗口高度随内容变化。
-        var height: CGFloat { self == .shortcuts ? 496 : 370 }
+        @MainActor var height: CGFloat {
+            switch self {
+            case .general: return UsageReporter.isAvailable ? 476 : 424
+            case .stage: return 370
+            case .shortcuts: return 496
+            }
+        }
     }
 
     private static let margin: CGFloat = 10
@@ -37,7 +43,10 @@ final class SettingsView: NSView {
     private var themeTiles: [ThemeTile] = []
     private var recorders: [ShortcutRecorder] = []
     private var shownApps: [String] = []
+    private var shownUpdate = UpdateChecker.State.idle
     private weak var loginToggle: ToggleButton?
+    private weak var updateToggle: ToggleButton?
+    private weak var usageToggle: ToggleButton?
     private weak var loginMessage: NSTextField?
 
     init(controller: StitchController) {
@@ -90,12 +99,15 @@ final class SettingsView: NSView {
         if page == .shortcuts, shownApps != controller.apps.map(\.id), !recorders.contains(where: \.isRecording) {
             show(.shortcuts)
         }
+        if page == .general, shownUpdate != controller.updates.state { show(.general) }
         syncControls()
     }
 
     private func syncControls() {
         for tile in themeTiles { tile.state = tile.theme == controller.preferences.theme ? .on : .off }
         loginToggle?.state = controller.opensAtLogin ? .on : .off
+        updateToggle?.state = controller.preferences.checksForUpdates ? .on : .off
+        usageToggle?.state = controller.preferences.sharesUsage ? .on : .off
     }
 
     // MARK: - 框架
@@ -194,15 +206,47 @@ final class SettingsView: NSView {
         let message = label("", size: 11.5, color: palette.danger, wraps: true)
         message.isHidden = true
         loginMessage = message
+        let automatic = ToggleButton(label: "自动检查更新", palette: palette) { [weak self] in
+            self?.controller.setChecksForUpdates($0)
+        }
+        updateToggle = automatic
+        let usage = ToggleButton(label: "匿名统计使用人数", palette: palette) { [weak self] in
+            self?.controller.setSharesUsage($0)
+        }
+        usageToggle = usage
         let quit = PillButton("退出", style: .danger, palette: palette) { NSApp.terminate(nil) }
+        let sharing: [(NSView, CGFloat)] = UsageReporter.isAvailable
+            ? [(divider(), 14), (row("匿名统计使用人数", usage), 14)] : []
         return pageColumn("通用", [
             (tiles, 14),
             (divider(), 14),
             (row("登录时自动启动", toggle), 14),
             (message, 14),
+            (divider(), 14),
+            (row("自动检查更新", automatic), 11),
+            (updateRow(), 11)
+        ] + sharing + [
             (divider(), 11),
             (row("退出 StitchWindow", quit), 0)
         ])
+    }
+
+    private func updateRow() -> NSView {
+        let updates = controller.updates
+        shownUpdate = updates.state
+        let title: String
+        var action = "检查更新"
+        switch updates.state {
+        case .idle: title = "软件更新"
+        case .checking: title = "正在检查…"
+        case .latest: title = "已是最新版本"
+        case .failed: (title, action) = ("无法连接 GitHub", "重试")
+        case .available(let release):
+            return row("有新版本 \(release.version)", PillButton("更新并重启", style: .primary, palette: palette) { updates.install() })
+        case .installing(let release, let percent):
+            return row("正在更新到 \(release.version)", label("\(percent)%", size: 13, color: palette.secondaryText))
+        }
+        return row(title, PillButton(action, style: .secondary, palette: palette) { updates.check() })
     }
 
     private func setOpensAtLogin(_ enabled: Bool) {
@@ -418,8 +462,9 @@ private final class NavigationButton: DrawnButton {
     }
 }
 
-private final class PillButton: DrawnButton {
-    enum Style { case primary, secondary, danger }
+final class PillButton: DrawnButton {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    enum Style { case primary, secondary, danger, plain }
     private let style: Style
 
     init(_ title: String, style: Style, palette: Palette, handler: @escaping () -> Void) {
@@ -432,6 +477,7 @@ private final class PillButton: DrawnButton {
         case .primary: return palette.onAccent
         case .secondary: return palette.text
         case .danger: return palette.danger
+        case .plain: return palette.secondaryText
         }
     }
 
@@ -440,7 +486,7 @@ private final class PillButton: DrawnButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let fill = style == .primary ? palette.accent : palette.key
+        let fill = style == .primary ? palette.accent : style == .plain ? palette.popup : palette.key
         (isHighlighted || isHovering ? fill.blended(withFraction: isHighlighted ? 0.18 : 0.08, of: palette.text) ?? fill : fill).setFill()
         shape.fill()
         let title = text(title, size: 12.5, weight: .medium, color: foreground)

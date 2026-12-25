@@ -295,6 +295,63 @@ private final class LogoView: PlateView {
 protocol RailViewDelegate: AnyObject {
     func railShowApps()
     func railShowSettings()
+    func railShowUpdate()
+}
+
+/// 发现新版本后出现在设置按钮上方。圆圈在更新时变成进度。
+final class UpdateCell: RailCell {
+    private var state = UpdateChecker.State.idle
+    private let ring = CAShapeLayer()
+    private let track = CAShapeLayer()
+    private let glyph = CALayer()
+
+    init() {
+        super.init(frame: .zero)
+        let circle = CGMutablePath()
+        circle.addArc(
+            center: CGPoint(x: tile.bounds.midX, y: tile.bounds.midY), radius: 17,
+            startAngle: -.pi / 2, endAngle: .pi * 3 / 2, clockwise: false
+        )
+        for layer in [track, ring] {
+            layer.path = circle
+            layer.fillColor = nil
+            layer.lineWidth = 2
+            layer.lineCap = .round
+            tile.addSublayer(layer)
+        }
+        glyph.frame = tile.bounds
+        glyph.contentsGravity = .center
+        tile.addSublayer(glyph)
+    }
+
+    fileprivate override var name: String {
+        switch state {
+        case .available(let release): return "更新到 \(release.version)"
+        case .installing(_, let percent): return "正在更新 \(percent)%"
+        default: return ""
+        }
+    }
+
+    func show(_ state: UpdateChecker.State, palette: Palette) {
+        self.state = state
+        self.palette = palette
+        setAccessibilityLabel(name)
+        withoutAnimation(updateTile)
+    }
+
+    fileprivate override func updateTile() {
+        var progress: CGFloat?
+        if case .installing(_, let percent) = state { progress = CGFloat(percent) / 100 }
+        [track, ring].forEach { $0.contentsScale = contentScale }
+        track.isHidden = progress == nil
+        track.strokeColor = palette.separator.cgColor
+        ring.strokeColor = palette.seam.cgColor
+        ring.lineDashPattern = progress == nil ? [5, 4] : nil
+        ring.strokeEnd = progress ?? 1
+        ring.fillColor = isHovering && progress == nil ? palette.hover.cgColor : nil
+        glyph.contentsScale = contentScale
+        glyph.contents = NSImage.symbol("arrow.down", size: 15, color: palette.seam)?.layerContents(forContentsScale: contentScale)
+    }
 }
 
 /// 左侧应用栏。
@@ -310,8 +367,9 @@ final class RailView: PlateView {
     private var springs: [ObjectIdentifier: Spring] = [:]
     private lazy var clock = FrameClock(view: self) { [weak self] in self?.advance(by: $0) }
     private let logo = LogoView()
-    private let add = IconCell(symbol: "plus", title: "添加应用", isDashed: true)
+    let add = IconCell(symbol: "plus", title: "添加应用", isDashed: true)
     private let settings = IconCell(symbol: "gearshape", title: "设置")
+    let update = UpdateCell()
 
     init(controller: StitchController) {
         self.controller = controller
@@ -322,8 +380,10 @@ final class RailView: PlateView {
         scroll.verticalScrollElasticity = .none
         scroll.documentView = list
         list.addSubview(add)
-        [logo, scroll, settings].forEach(addSubview)
-        [add, settings].forEach(showName)
+        [logo, scroll, update, settings].forEach(addSubview)
+        [add, update, settings].forEach(showName)
+        update.isHidden = true
+        update.onClick = { [weak self] in self?.delegate?.railShowUpdate() }
 
         add.onClick = { [weak self] in self?.delegate?.railShowApps() }
         settings.onClick = { [weak self] in self?.delegate?.railShowSettings() }
@@ -379,6 +439,7 @@ final class RailView: PlateView {
         layer?.backgroundColor = palette.surface.cgColor
         layer?.cornerRadius = 28
         layer?.cornerCurve = .continuous
+        reloadUpdate()
         [add, settings].forEach { $0.apply(palette) }
         logo.palette = palette
 
@@ -417,18 +478,27 @@ final class RailView: PlateView {
         clock.start()
     }
 
-    /// 新增按钮的中心，屏幕坐标。
-    var addButtonCenter: CGPoint { screenPoint(CGPoint(x: add.frame.midX, y: add.frame.midY)) }
+    /// 按钮中心的屏幕坐标。
+    func center(of cell: RailCell) -> CGPoint {
+        window?.convertPoint(toScreen: cell.convert(CGPoint(x: cell.bounds.midX, y: cell.bounds.midY), to: nil)) ?? .zero
+    }
 
     func revealAddButton() { add.scrollToVisible(add.bounds) }
 
     /// 面板展开期间由面板画出按钮，悬停放大的虚线框不能从后面露出来。
-    var isAddButtonHidden: Bool {
-        get { add.tile.isHidden }
-        set {
-            add.withoutAnimation { add.tile.isHidden = newValue }
-            if !newValue { add.syncHover() }
+    func setHidden(_ hidden: Bool, _ cell: RailCell) {
+        cell.withoutAnimation { cell.tile.isHidden = hidden }
+        if !hidden { cell.syncHover() }
+    }
+
+    private func reloadUpdate() {
+        let isHidden = controller.updates.available == nil
+        if update.isHidden != isHidden {
+            update.isHidden = isHidden
+            needsLayout = true
         }
+        update.show(controller.updates.state, palette: palette)
+        if !isHidden, update.isHovering { nameTag.show(update.name, for: update, palette: palette) }
     }
 
     /// 加入应用并返回它在侧栏里的中心。
@@ -475,8 +545,10 @@ final class RailView: PlateView {
         let button: CGFloat = 52
         logo.frame = NSRect(x: 0, y: 14, width: width, height: 50)
         settings.frame = NSRect(x: 0, y: bounds.height - button - 6, width: width, height: button)
+        update.frame = settings.frame.offsetBy(dx: 0, dy: -button)
+        let bottom = update.isHidden ? settings.frame.minY : update.frame.minY
         let top = logo.frame.maxY - 9
-        scroll.frame = NSRect(x: 0, y: top, width: width, height: max(0, settings.frame.minY - top - 4))
+        scroll.frame = NSRect(x: 0, y: top, width: width, height: max(0, bottom - top - 4))
         layoutCells()
     }
 

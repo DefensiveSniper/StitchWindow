@@ -13,6 +13,10 @@ public struct Preferences: Equatable, Sendable {
     /// 所有已加入应用共用的窗口尺寸，不含侧栏和外框。
     public var sharedWindowSize: CGSize?
     public var shortcuts = ShortcutTable.standard
+    public var checksForUpdates = true
+    public var sharesUsage = true
+    /// 当天的匿名上报。
+    public var usagePing: UsagePing?
 
     public init() {}
 }
@@ -22,6 +26,9 @@ extension Preferences: Codable {
         case theme, shortcuts
         case hostedApps = "hosted_apps"
         case sharedWindowSize = "shared_window_size"
+        case checksForUpdates = "checks_for_updates"
+        case sharesUsage = "shares_usage"
+        case usagePing = "usage_ping"
     }
 
     /// 单个字段缺失或无效时只有它回到默认值，不影响其他字段。
@@ -34,6 +41,9 @@ extension Preferences: Codable {
             sharedWindowSize = value
         }
         if let value = try? fields.decode(ShortcutTable.self, forKey: .shortcuts) { shortcuts = value }
+        if let value = try? fields.decode(Bool.self, forKey: .checksForUpdates) { checksForUpdates = value }
+        if let value = try? fields.decode(Bool.self, forKey: .sharesUsage) { sharesUsage = value }
+        usagePing = try? fields.decode(UsagePing.self, forKey: .usagePing)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -41,6 +51,9 @@ extension Preferences: Codable {
         try fields.encode(theme, forKey: .theme)
         try fields.encode(hostedApps, forKey: .hostedApps)
         try fields.encodeIfPresent(sharedWindowSize, forKey: .sharedWindowSize)
+        if !checksForUpdates { try fields.encode(false, forKey: .checksForUpdates) }
+        if !sharesUsage { try fields.encode(false, forKey: .sharesUsage) }
+        try fields.encodeIfPresent(usagePing, forKey: .usagePing)
         if shortcuts != .standard { try fields.encode(shortcuts, forKey: .shortcuts) }
     }
 }

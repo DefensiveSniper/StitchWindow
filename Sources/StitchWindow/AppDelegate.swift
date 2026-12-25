@@ -28,6 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Ctrl-C 或 `kill` 也走正常退出，保证恢复被隐藏的窗口。
         watchers += [SIGINT, SIGTERM].map(Self.quit(on:))
         controller.start()
+        controller.updates.setAutomatic(controller.preferences.checksForUpdates)
+        controller.usage.setEnabled(controller.preferences.sharesUsage)
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -106,4 +108,5 @@ extension AppDelegate: StitchControllerDelegate {
 extension AppDelegate: RailViewDelegate {
     func railShowApps() { host.showAddPanel { [weak self] in self?.dialogs.chooseApp() } }
     func railShowSettings() { dialogs.showSettings() }
+    func railShowUpdate() { host.showUpdate() }
 }

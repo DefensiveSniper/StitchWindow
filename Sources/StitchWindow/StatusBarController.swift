@@ -50,6 +50,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         themeItem.submenu = themes
         menu.addItem(themeItem)
         menu.addItem(ActionItem("设置…") { [showSettings] in showSettings() })
+        if let release = controller.updates.available {
+            menu.addItem(ActionItem("更新到 \(release.version) 并重启") { [controller] in controller.updates.install() })
+        }
         menu.addItem(.separator())
         menu.addItem(ActionItem("退出 StitchWindow") { NSApp.terminate(nil) })
     }

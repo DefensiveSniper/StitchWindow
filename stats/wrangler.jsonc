@@ -1,0 +1,19 @@
+{
+  // 接收匿名使用统计，并提供公开的汇总数字。部署方法见 README.md。
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "stitchwindow-stats",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-25",
+  "workers_dev": true,
+  "preview_urls": false,
+  // 不保存请求日志。
+  "observability": { "enabled": false },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "stitchwindow-stats", "database_id": "填写自己的 database_id", "migrations_dir": "migrations" }
+  ],
+  "ratelimits": [
+    { "name": "LIMIT", "namespace_id": "7301", "simple": { "limit": 20, "period": 60 } }
+  ],
+  // 每天世界时 0 点 10 分汇总前一天。
+  "triggers": { "crons": ["10 0 * * *"] }
+}

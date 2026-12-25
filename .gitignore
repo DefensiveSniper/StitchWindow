@@ -31,3 +31,7 @@ xcuserdata/
 .idea/
 *.swp
 .claude/settings.local.json
+
+# 统计服务
+node_modules/
+.wrangler/
