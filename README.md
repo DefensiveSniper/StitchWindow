@@ -1,0 +1,72 @@
+<div align="center">
+  <img src="docs/media/banner.svg" width="100%" alt="StitchWindow · 把常用应用缝进同一个窗口" />
+  <p><a href="#安装">安装</a> · <a href="#使用">使用</a> · <a href="#已知限制">已知限制</a> · <a href="#从源码构建">从源码构建</a></p>
+</div>
+
+**StitchWindow** 把常用的 Mac 应用放进同一个窗口，点侧栏图标就能原地切换。
+
+![点击侧栏图标，在手记、调色室和日历之间切换](docs/media/switch.webp)
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/media/add.webp" alt="点击添加按钮，选中应用后图标飞入侧栏" /><br /><b>添加应用</b>：点「+」，选一个正在运行的应用</td>
+    <td width="50%"><img src="docs/media/detach.webp" alt="把日历从侧栏拖到桌面，再拖回窗口" /><br /><b>并排查看</b>：开启台前调度后，把图标拖到桌面，用完再拖回来</td>
+  </tr>
+  <tr>
+    <td><img src="docs/media/resize.webp" alt="拖动窗口右下角改变大小" /><br /><b>统一大小</b>：调整一次，切到其他应用也沿用</td>
+    <td><img src="docs/media/zoom.webp" alt="双击标题栏放大，切换应用后再双击还原" /><br /><b>放大和还原</b>：双击标题栏，切换应用后也能还原</td>
+  </tr>
+</table>
+
+<sub>动画使用示例应用，按实际操作编排。</sub>
+
+## 安装
+
+需要 macOS 13 或更高版本，支持 Apple 芯片和 Intel Mac。
+
+1. 从 [Releases](../../releases) 下载 DMG，把 StitchWindow 拖进「应用程序」。
+2. 打开应用。安装包没有经过 Apple 公证，如果被拦截，到「系统设置 → 隐私与安全性」点「仍要打开」。
+3. 按提示授予「辅助功能」权限，然后点侧栏的「+」添加应用。
+
+## 使用
+
+| 想做什么 | 怎么做 |
+| --- | --- |
+| 切换应用 | 点侧栏图标，或按 <kbd>⌘</kbd> <kbd>⌥</kbd> <kbd>1</kbd> 到 <kbd>0</kbd>，对应侧栏前十个应用 |
+| 调整顺序 | 上下拖动图标 |
+| 移除应用 | 右键图标，选「从窗口中移除」 |
+| 修改快捷键、外观 | 点侧栏底部的齿轮 |
+
+开启台前调度后，还可以把窗口或左侧缩略图拖进来加入，把图标拖到桌面或左侧缩略图区来分离。
+
+## 已知限制
+
+- 每个应用只能加入一个窗口。
+- 应用进入全屏时，侧栏会收起。
+- 台前调度的自动合组依赖 macOS 的内部结构，系统更新后可能失效。没有合组成功时，把窗口拖进来即可。
+- 多显示器和多个桌面空间还没有充分测试。
+- 如果开启了系统的缩放快捷键，默认的 ⌘⌥8 会冲突，可以在设置里改掉。
+
+## 权限与隐私
+
+StitchWindow 只需要「辅助功能」权限，用来移动和切换窗口，并监听鼠标左键来识别标题栏双击和窗口拖放。它不读取其他应用的内存、文件或窗口画面，不需要屏幕录制权限，也不联网。退出时会恢复被它隐藏的应用。
+
+## 从源码构建
+
+使用 Swift 和 AppKit 编写，需要 Xcode 命令行工具。
+
+```bash
+swift test
+scripts/package.sh
+```
+
+产物在 `dist/`。默认是临时签名，重新构建后要再次授予权限；用 `SIGN_IDENTITY` 指定自己的证书可以避免。
+
+实现细节见[台前调度分组与恢复](docs/StageManager.md)和[响应时间](docs/Benchmarks.md)。
+
+## 许可和友情链接
+
+本项目采用 [MIT 许可证](LICENSE)。
+
+- [Focus Window](https://github.com/Oct1AtJoe/FocusWindow)：StitchWindow 产品形态的灵感来源。
+- [LINUX DO](https://linux.do/)

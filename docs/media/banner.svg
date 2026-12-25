@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 408" width="1440" height="408" role="img" aria-labelledby="title desc">
+  <title id="title">StitchWindow</title>
+  <desc id="desc">橙色缝线把应用侧栏与山湖手记连成一个窗口，背后叠着调色室和旅行日历。</desc>
+  <style>
+    @media (prefers-reduced-motion: no-preference) {
+      .pages { animation: open 1.15s cubic-bezier(.2,.75,.2,1) both; }
+      .thread { animation: sew .85s ease-out .15s both; }
+    }
+    @keyframes open { from { transform: translate(-54px,20px); } to { transform: translate(0,0); } }
+    @keyframes sew { from { stroke-dashoffset: 29; } to { stroke-dashoffset: 0; } }
+  </style>
+  <defs>
+    <linearGradient id="blue" x1="0" y1="0" x2="1" y2=".32">
+      <stop stop-color="#192F56"/><stop offset=".52" stop-color="#1D428A"/><stop offset="1" stop-color="#307FE2"/>
+    </linearGradient>
+    <radialGradient id="light">
+      <stop stop-color="#A6BDFF" stop-opacity=".83"/><stop offset="1" stop-color="#A6BDFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#91C5D6"/><stop offset=".7" stop-color="#FFE1B6"/>
+    </linearGradient>
+    <linearGradient id="rail" x1="0" y1="0" x2=".6" y2="1">
+      <stop stop-color="white"/><stop offset="1" stop-color="#DCE6FF"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-35%" width="160%" height="185%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#101F41" flood-opacity=".36"/>
+    </filter>
+    <clipPath id="lake"><rect width="370" height="145" rx="12"/></clipPath>
+    <clipPath id="bounds"><rect width="1440" height="408" rx="28"/></clipPath>
+  </defs>
+  <g clip-path="url(#bounds)">
+    <rect width="1440" height="408" fill="url(#blue)"/>
+    <ellipse cx="1100" cy="130" rx="550" ry="380" fill="url(#light)"/>
+    <g fill="#A6BDFF" fill-opacity=".09" stroke="#DCE6FF" stroke-opacity=".34">
+      <path d="M-10 246C192 502 572 265 946 445H-10Z"/>
+      <path d="M-10 279C192 535 572 298 946 478H-10Z"/>
+      <path d="M502-70C810 144 1072-136 1460 186V-70Z"/>
+      <path d="M530-119C838 95 1100-185 1488 137V-119Z"/>
+    </g>
+    <g fill="none" stroke="#DCE6FF" stroke-width="2" stroke-linecap="round" stroke-dasharray="8 10" opacity=".72">
+      <path d="M-10 294C192 550 572 313 946 493"/>
+      <path d="M530-134C838 80 1100-200 1488 122"/>
+    </g>
+    <g font-family="-apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" fill="white">
+      <g transform="translate(89 85)">
+        <rect width="15" height="50" rx="5.5" fill="#DCE6FF"/>
+        <rect x="22" width="38" height="50" rx="5.5" fill="white"/>
+        <rect x="3" y="7" width="6" height="6" rx="2" fill="#2F5DD3"/>
+        <rect x="3" y="18" width="6" height="6" rx="2" fill="#8FA9E6"/>
+        <rect x="3" y="29" width="6" height="6" rx="2" fill="#8FA9E6"/>
+        <path d="M13 9l12-4m-12 13 12-4m-12 13 12-4m-12 13 12-4m-12 13 12-4" stroke="#FFB347" stroke-width="3.7" stroke-linecap="round"/>
+        <text x="81" y="35" font-size="30" font-weight="500" letter-spacing=".3" fill="#DCE6FF">macOS</text>
+      </g>
+      <text x="82" y="236" font-size="94" font-weight="700" letter-spacing="-1.1">StitchWindow</text>
+      <text x="88" y="304" font-size="34" font-weight="500" fill="#DCE6FF" letter-spacing="2">把常用应用缝进同一个窗口</text>
+    </g>
+    <g transform="translate(782 78)" filter="url(#shadow)">
+      <g class="pages">
+        <rect x="134" y="-20" width="420" height="256" rx="22" transform="rotate(8 344 108)" fill="#B6B3EA" stroke="#DCE6FF" stroke-width="2"/>
+        <rect x="106" y="-10" width="420" height="256" rx="22" transform="rotate(4 316 118)" fill="#1A2748" stroke="#849BC7" stroke-width="2"/>
+      </g>
+      <rect x="80" width="420" height="256" rx="22" fill="#FFF"/>
+      <rect width="68" height="256" rx="22" fill="url(#rail)"/>
+    </g>
+    <g transform="translate(782 78)">
+      <g class="thread" fill="none" stroke-linecap="round" stroke-dasharray="29 29">
+        <path d="M61 50l26-9M61 91l26-9M61 132l26-9M61 173l26-9M61 214l26-9" stroke="#B14A00" stroke-width="7" opacity=".25" transform="translate(0 2)"/>
+        <path d="M61 50l26-9M61 91l26-9M61 132l26-9M61 173l26-9M61 214l26-9" stroke="#FFB347" stroke-width="6"/>
+      </g>
+      <rect x="10" y="17" width="48" height="48" rx="15" fill="none" stroke="#2F5DD3" stroke-width="3"/>
+      <rect x="16" y="23" width="36" height="36" rx="10" fill="#007C80"/>
+      <path fill="white" d="M21 47l7-10 4 5 6-10 10 15z"/>
+      <rect x="16" y="80" width="36" height="36" rx="10" fill="#F4633A"/>
+      <path d="M27 105l15-1m-15 1 13-9m-13 9 6-14m-6 14V91" fill="none" stroke="white" stroke-width="4" stroke-linecap="round"/>
+      <rect x="16" y="137" width="36" height="36" rx="10" fill="#6563CC"/>
+      <path d="M25 147h18v16H25zM25 152h18M30 145v4m8-4v4" fill="none" stroke="white" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+      <path d="M34 206v20m-10-10h20" stroke="#5B7099" stroke-linecap="round" stroke-width="3.2"/>
+      <circle cx="111" cy="24" r="5.6" fill="#FF8674"/>
+      <circle cx="130" cy="24" r="5.6" fill="#FFB347"/>
+      <circle cx="149" cy="24" r="5.6" fill="#52BD94"/>
+      <g transform="translate(105 48)" clip-path="url(#lake)">
+        <rect width="370" height="145" fill="url(#sky)"/>
+        <circle cx="271" cy="52" r="27" fill="#FFF2CA"/>
+        <path d="M0 57l62 16 45-23 30 13 49-36 65 50 71-15 48-25v108H0" fill="#77A2B9"/>
+        <path d="M137 63l49-36 36 28-26-11-3 6-9-10-14 15-6-4z" fill="#F1F2F5"/>
+        <path d="M0 54l48 17 23 19 44-27 37 15 23-11 60 23 60-24 24 5 51-34v115H0" fill="#4F758B"/>
+        <path d="M0 101h370v50H0z" fill="#80CBC4"/>
+        <path d="M0 40l52 25 19 28 98 21-106 5 124 18 129-28-46-6 100-39v81H0z" fill="#166266"/>
+        <path d="M0 64l26 12 54 49 51 20H0zm370 8-53 28-18 22-75 23h146z" fill="#102D40"/>
+        <path d="M214 106h31m-42 7h23m-37 8h36" stroke="#FFF2CA" stroke-width="2.4" stroke-linecap="round"/>
+      </g>
+      <rect x="105" y="211" width="157" height="9" rx="4.5" fill="#1A2748"/>
+      <rect x="105" y="230" width="253" height="6" rx="3" fill="#CBD3EB"/>
+    </g>
+  </g>
+</svg>

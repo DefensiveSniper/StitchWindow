@@ -1,0 +1,33 @@
+# 构建产物
+.build/
+dist/
+
+# Xcode 与 Swift Package Manager
+.swiftpm/
+DerivedData/
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+
+# 签名证书与密钥，任何时候都不能提交
+*.p12
+*.pfx
+*.pem
+*.key
+*.cer
+*.certSigningRequest
+*.mobileprovision
+*.provisionprofile
+*.keychain
+*.keychain-db
+.env
+.env.*
+
+# macOS
+.DS_Store
+
+# 编辑器与本地工具
+.vscode/
+.idea/
+*.swp
+.claude/settings.local.json
