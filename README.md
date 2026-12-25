@@ -1,6 +1,6 @@
 <div align="center">
   <img src="docs/media/banner.svg" width="100%" alt="StitchWindow · 把常用应用缝进同一个窗口" />
-  <p><a href="#安装">安装</a> · <a href="#使用">使用</a> · <a href="#已知限制">已知限制</a> · <a href="#从源码构建">从源码构建</a></p>
+  <p><a href="https://defensivesniper.github.io/StitchWindow/">产品站点</a> · <a href="#安装">安装</a> · <a href="#使用">使用</a> · <a href="#已知限制">已知限制</a> · <a href="#从源码构建">从源码构建</a></p>
 </div>
 
 **StitchWindow** 把常用的 Mac 应用放进同一个窗口，点侧栏图标就能原地切换。
