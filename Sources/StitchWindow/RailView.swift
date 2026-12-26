@@ -449,6 +449,7 @@ final class RailView: PlateView {
         cells = controller.apps.map { app in
             let cell = reusable.removeValue(forKey: app.id) ?? makeCell(app)
             cell.palette = palette
+            if !controller.isGrouping { cell.isHidden = false }
             cell.isActive = app.id == controller.activeID
             cell.update(app, icon: controller.icon(for: app))
             return cell
@@ -519,7 +520,11 @@ final class RailView: PlateView {
         if let cell = cells.first(where: { $0.app.id == id }) {
             cell.withoutAnimation { cell.tile.isHidden = false }
         }
-        DispatchQueue.main.async { [controller] in controller.add(url) }
+        DispatchQueue.main.async { [controller] in
+            // 图标落下前用户可能已经移除该应用。
+            guard controller.apps.contains(where: { $0.id == id }) else { return }
+            controller.add(url)
+        }
     }
 
     private func screenPoint(_ point: CGPoint) -> CGPoint {

@@ -81,8 +81,7 @@ enum AppScanner {
 
     private static func window(of target: Target) -> AppWindow? {
         let app = AX.application(target.pid)
-        let all = AX.elements(app, kAXWindowsAttribute)
-        let windows = all.filter(isHostable)
+        let windows = AX.elements(app, kAXWindowsAttribute).filter(isHostable)
         let main = AX.value(app, kAXMainWindowAttribute)
         let chosen = windows.first { element in target.current.map { CFEqual($0.element, element) } ?? false }
             ?? windows.first { element in main.map { CFEqual($0, element) } ?? false }
@@ -100,7 +99,9 @@ enum AppScanner {
             isMinimized: AX.bool(element, kAXMinimizedAttribute),
             number: AX.windowID(element),
             minimizeButton: AX.element(element, kAXMinimizeButtonAttribute).map(AXRef.init),
-            isSingleStandardWindow: all.count == 1 && AX.string(element, kAXSubroleAttribute) == kAXStandardWindowSubrole
+            // 状态栏面板也会出现在 AXWindows 中，只有其他可托管窗口会与主窗口争用分组。
+            isSingleStandardWindow: windows.count == 1 && CFEqual(windows[0], element)
+                && AX.string(element, kAXSubroleAttribute) == kAXStandardWindowSubrole
         )
     }
 }

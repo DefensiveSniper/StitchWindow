@@ -9,7 +9,7 @@ enum StageGrouper {
         CFPreferencesGetAppBooleanValue("GloballyEnabled" as CFString, "com.apple.WindowManager" as CFString, nil)
     }
 
-    private struct Window: Equatable {
+    private struct Window {
         let id: Int
         let pid: pid_t
         let frame: CGRect
@@ -186,36 +186,19 @@ enum StageGrouper {
             !app.isActive && !app.isHidden && !app.isTerminated && AX.windowID(window) == id
                 && onStage(host, in: windows()) && Strip()?.button(for: id, within: [id]) != nil
         }
-
-        /// 最小化到台前调度时应用可能失去主窗口和焦点窗口，属性读取失败不能视为空值。
-        var hasNoMainOrFocusedWindow: Bool {
-            let application = AX.application(app.processIdentifier)
-            var value: CFTypeRef?
-            return AXUIElementCopyAttributeValue(application, kAXMainWindowAttribute as CFString, &value) == .noValue
-                && AXUIElementCopyAttributeValue(application, kAXFocusedWindowAttribute as CFString, &value) == .noValue
-        }
     }
 
     /// 缩略图只露出组内靠前的窗口。动画期间重新选择可操作的成员，按整组进度计时。
     static func join(_ members: [Member], host: NSPanel, permitted: Set<Int>, restoring: Bool,
-                     preserving other: Member?, restore: (Member) async -> Member) async {
-        var members = members
-        var inspectClick = false
+                     preserving other: Member?) async {
         for item in members where !restoring {
             guard !Task.isCancelled, enabled else { return }
             guard !item.app.isTerminated, AX.windowID(item.window) == item.id else { continue }
-            let hidden = item.app.isHidden
-            if hidden { item.app.unhide() }
-            guard let minimized = AX.value(item.window, kAXMinimizedAttribute) as? Bool else { continue }
-            if minimized {
+            if item.app.isHidden { item.app.unhide() }
+            if AX.bool(item.window, kAXMinimizedAttribute) {
                 AX.setBool(false, kAXMinimizedAttribute, of: item.window)
-            } else if members.count == 1, !hidden, !item.app.isActive,
-                      let main = AX.value(item.window, kAXMainAttribute) as? Bool {
-                if main { inspectClick = true }
-                else if item.hasNoMainOrFocusedWindow { members[0] = await restore(item) }
             }
         }
-        var thumbnail: Window?
         var previous: [Window] = []
         var fewestPending = members.count
         var idle = 0
@@ -225,17 +208,6 @@ enum StageGrouper {
             let locating = members.count == 1 && !restoring && idle < 4 && cooldown == 0
             let list = windows()
             let hostVisible = onStage(host, in: list)
-            // 从已有组合最小化后仍可能被标为主窗口。首次点按后缩略图持续静止才在后台还原。
-            if let clicked = thumbnail {
-                if !hostVisible || !list.contains(clicked) || members[0].app.isActive {
-                    thumbnail = nil
-                } else if cooldown == 0 {
-                    thumbnail = nil
-                    members[0] = await restore(members[0])
-                    previous = []
-                    continue
-                }
-            }
             if hostVisible {
                 let pending = members.filter { item in
                     guard !item.app.isTerminated, AX.windowID(item.window) == item.id else { return false }
@@ -254,10 +226,6 @@ enum StageGrouper {
                 if !pending.isEmpty, cooldown == 0, !restoring || NSApp.isActive,
                    await joinNext(pending.map { ($0.id, $0.app.processIdentifier) },
                                   in: list, previous: previous, permitted: restoring ? Set(pending.map(\.id)) : permitted) {
-                    if inspectClick {
-                        inspectClick = false
-                        thumbnail = list.first { $0.id == members[0].id }
-                    }
                     cooldown = 10
                 }
             } else {
@@ -357,30 +325,43 @@ enum StageGrouper {
         return false
     }
 
-    /// 系统菜单作用于当前主窗口，只有该窗口和底板都在台前时才能执行。
-    static func detach(_ app: NSRunningApplication, window: AXUIElement, id: Int, host: NSPanel) async -> Bool {
-        let application = AX.application(app.processIdentifier)
-        guard await activate(app, window: window, current: { enabled }) else { return false }
-        var pressed = false
-        for _ in 0..<35 {
-            try? await Task.sleep(nanoseconds: 75_000_000)
-            guard !Task.isCancelled, enabled, !app.isTerminated, AX.windowID(window) == id else { return false }
+    /// 按窗口编号收起同台窗口。已关窗或已独占缩略图时可直接解除托管。
+    static func detach(_ app: NSRunningApplication, id: Int?, host: NSPanel, prepare: () -> Void) async -> Bool {
+        let pid = app.processIdentifier
+        let application = AX.application(pid)
+        func closed() -> Bool {
+            guard id.flatMap({ WindowMotion.frame(of: CGWindowID($0)) }) == nil,
+                  let available = AX.value(application, kAXWindowsAttribute) as? [AXUIElement] else { return false }
+            return !available.contains(where: AppScanner.isHostable)
+        }
+        guard !Task.isCancelled, enabled else { return false }
+        if app.isTerminated || closed() { return true }
+        guard let id, onStage(host, in: windows()) else { return false }
+        if !app.isHidden, !app.isActive, Strip()?.button(for: id, within: [id]) != nil { return true }
+        prepare()
+        var deadline = ContinuousClock.now + .seconds(2)
+        var submitted = false
+        while ContinuousClock.now < deadline {
+            do { try await Task.sleep(for: .milliseconds(submitted ? 50 : 20)) }
+            catch { return false }
+            if app.isTerminated || closed() { return true }
+            guard enabled else { return false }
             let list = windows()
-            if let strip = Strip(), strip.button(for: id, within: [id]) != nil, onStage(host, in: list) { return true }
-            guard !pressed, app.isActive, onStage(host, in: list),
-                  let main = AX.value(application, kAXMainWindowAttribute), CFEqual(main, window),
-                  let frame = AX.frame(window), list.contains(where: { $0.id == id && $0.frame.isClose(to: frame, within: 4) }),
-                  let bar = AX.value(application, kAXMenuBarAttribute),
-                  CFGetTypeID(bar) == AXUIElementGetTypeID() else { continue }
-            for item in AX.elements(bar as! AXUIElement, kAXChildrenAttribute).reversed() {
-                let entries = AX.elements(item, kAXChildrenAttribute).flatMap { AX.elements($0, kAXChildrenAttribute) }
-                guard let action = entries.first(where: { AX.string($0, "AXIdentifier") == "_removeWindowFromStageManagerSet:" })
-                    else { continue }
-                if AX.bool(action, kAXEnabledAttribute), app.isActive {
-                    pressed = AXUIElementPerformAction(action, kAXPressAction as CFString) == .success
-                }
-                break
+            guard !app.isHidden, onStage(host, in: list) else { continue }
+            if !app.isActive, Strip()?.button(for: id, within: [id]) != nil {
+                return true
             }
+            guard !submitted,
+                  let window = AX.elements(application, kAXWindowsAttribute).first(where: { AX.windowID($0) == id }),
+                  let frame = AX.frame(window), !AX.bool(window, "AXFullScreen"),
+                  list.contains(where: { $0.id == id && $0.pid == pid && $0.frame.isClose(to: frame, within: 4) })
+            else { continue }
+            // 台前调度会把收起的窗口放入缩略图区。写入超时也可能已送达，只检查分组，不重复发送。
+            guard enabled, !Task.isCancelled, AX.windowID(window) == id else { return false }
+            let result = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+            guard result == .success || result == .cannotComplete else { return false }
+            submitted = true
+            deadline = ContinuousClock.now + .seconds(2)
         }
         return false
     }
