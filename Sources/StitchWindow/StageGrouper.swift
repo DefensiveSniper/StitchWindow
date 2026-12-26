@@ -9,7 +9,7 @@ enum StageGrouper {
         CFPreferencesGetAppBooleanValue("GloballyEnabled" as CFString, "com.apple.WindowManager" as CFString, nil)
     }
 
-    private struct Window {
+    private struct Window: Equatable {
         let id: Int
         let pid: pid_t
         let frame: CGRect
@@ -181,16 +181,41 @@ enum StageGrouper {
             guard app.isHidden, AX.windowID(window) == id, let bounds = AX.frame(window) else { return false }
             return frame.contains(bounds)
         }
+
+        @MainActor func aloneInStrip(host: NSPanel) -> Bool {
+            !app.isActive && !app.isHidden && !app.isTerminated && AX.windowID(window) == id
+                && onStage(host, in: windows()) && Strip()?.button(for: id, within: [id]) != nil
+        }
+
+        /// 最小化到台前调度时应用可能失去主窗口和焦点窗口，属性读取失败不能视为空值。
+        var hasNoMainOrFocusedWindow: Bool {
+            let application = AX.application(app.processIdentifier)
+            var value: CFTypeRef?
+            return AXUIElementCopyAttributeValue(application, kAXMainWindowAttribute as CFString, &value) == .noValue
+                && AXUIElementCopyAttributeValue(application, kAXFocusedWindowAttribute as CFString, &value) == .noValue
+        }
     }
 
     /// 缩略图只露出组内靠前的窗口。动画期间重新选择可操作的成员，按整组进度计时。
     static func join(_ members: [Member], host: NSPanel, permitted: Set<Int>, restoring: Bool,
-                     preserving other: Member?) async {
+                     preserving other: Member?, restore: (Member) async -> Member) async {
+        var members = members
+        var inspectClick = false
         for item in members where !restoring {
             guard !Task.isCancelled, enabled else { return }
-            if item.app.isHidden { item.app.unhide() }
-            if AX.bool(item.window, kAXMinimizedAttribute) { AX.setBool(false, kAXMinimizedAttribute, of: item.window) }
+            guard !item.app.isTerminated, AX.windowID(item.window) == item.id else { continue }
+            let hidden = item.app.isHidden
+            if hidden { item.app.unhide() }
+            guard let minimized = AX.value(item.window, kAXMinimizedAttribute) as? Bool else { continue }
+            if minimized {
+                AX.setBool(false, kAXMinimizedAttribute, of: item.window)
+            } else if members.count == 1, !hidden, !item.app.isActive,
+                      let main = AX.value(item.window, kAXMainAttribute) as? Bool {
+                if main { inspectClick = true }
+                else if item.hasNoMainOrFocusedWindow { members[0] = await restore(item) }
+            }
         }
+        var thumbnail: Window?
         var previous: [Window] = []
         var fewestPending = members.count
         var idle = 0
@@ -199,7 +224,19 @@ enum StageGrouper {
         while idle < 36, !Task.isCancelled, enabled {
             let locating = members.count == 1 && !restoring && idle < 4 && cooldown == 0
             let list = windows()
-            if onStage(host, in: list) {
+            let hostVisible = onStage(host, in: list)
+            // 从已有组合最小化后仍可能被标为主窗口。首次点按后缩略图持续静止才在后台还原。
+            if let clicked = thumbnail {
+                if !hostVisible || !list.contains(clicked) || members[0].app.isActive {
+                    thumbnail = nil
+                } else if cooldown == 0 {
+                    thumbnail = nil
+                    members[0] = await restore(members[0])
+                    previous = []
+                    continue
+                }
+            }
+            if hostVisible {
                 let pending = members.filter { item in
                     guard !item.app.isTerminated, AX.windowID(item.window) == item.id else { return false }
                     guard let member = list.first(where: { $0.pid == item.app.processIdentifier && $0.id == item.id }),
@@ -217,6 +254,10 @@ enum StageGrouper {
                 if !pending.isEmpty, cooldown == 0, !restoring || NSApp.isActive,
                    await joinNext(pending.map { ($0.id, $0.app.processIdentifier) },
                                   in: list, previous: previous, permitted: restoring ? Set(pending.map(\.id)) : permitted) {
+                    if inspectClick {
+                        inspectClick = false
+                        thumbnail = list.first { $0.id == members[0].id }
+                    }
                     cooldown = 10
                 }
             } else {

@@ -10,7 +10,7 @@ struct AppSnapshot: Sendable {
 }
 
 struct AppWindow: Sendable {
-    let ref: AXRef
+    var ref: AXRef
     let frame: CGRect
     let isMinimized: Bool
     let number: Int?
