@@ -34,6 +34,8 @@ final class StitchController {
     private(set) var mode: HostMode = .standalone
     private(set) var preferences: Preferences
 
+    /// 还没有保存过任何设置，用来决定是否显示开场引导。
+    let isFirstRun: Bool
     private let file: PreferencesFile
     private lazy var hotKeys = HotKeys { [weak self] in self?.activate(position: $0) }
     /// 设置后由本应用接收 Esc，用完必须清空。
@@ -107,6 +109,8 @@ final class StitchController {
 
     init(file: PreferencesFile) {
         self.file = file
+        // 损坏的文件会在读取时移走，要先判断。
+        isFirstRun = !file.exists
         preferences = file.read()
         apps = preferences.hostedApps.map { HostedApp(entry: $0, name: Self.displayName($0.path)) }
     }
@@ -1292,6 +1296,9 @@ final class StitchController {
             try SMAppService.mainApp.unregister()
         }
     }
+
+    /// 看完或跳过开场引导后写入配置文件，之后不再出现。
+    func finishFirstRun() { save() }
 
     private func save() {
         preferences.hostedApps = apps.map(\.entry)

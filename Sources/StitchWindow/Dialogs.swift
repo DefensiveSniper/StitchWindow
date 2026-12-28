@@ -9,6 +9,9 @@ final class DialogPresenter: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private var settingsView: SettingsView?
     var isPresenting: Bool { window != nil }
+    /// 从设置里重看开场引导。
+    var onPractice: () -> Void = {}
+    private var returnsFocus = true
 
     init(controller: StitchController) {
         self.controller = controller
@@ -26,7 +29,7 @@ final class DialogPresenter: NSObject, NSWindowDelegate {
     }
 
     func showSettings() {
-        let view = SettingsView(controller: controller)
+        let view = SettingsView(controller: controller, onPractice: onPractice)
         present(view, title: "设置")
         settingsView = view
         reload()
@@ -40,7 +43,11 @@ final class DialogPresenter: NSObject, NSWindowDelegate {
         }
     }
 
-    func close() { window?.close() }
+    func close(returningFocus: Bool = true) {
+        returnsFocus = returningFocus
+        window?.close()
+        returnsFocus = true
+    }
 
     /// 内容铺满整个窗口，标题栏只留下关闭按钮。
     private func present(_ content: NSView, title: String) {
@@ -74,6 +81,6 @@ final class DialogPresenter: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         window = nil
         settingsView = nil
-        controller.returnFocus()
+        if returnsFocus { controller.returnFocus() }
     }
 }

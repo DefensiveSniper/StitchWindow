@@ -66,6 +66,8 @@ public struct PreferencesFile: Sendable {
         self.url = url
     }
 
+    public var exists: Bool { FileManager.default.fileExists(atPath: url.path) }
+
     /// 文件不存在时返回默认值。文件损坏时先改名备份，避免随后的写入覆盖用户数据。
     public func read() -> Preferences {
         guard let data = try? Data(contentsOf: url) else { return Preferences() }

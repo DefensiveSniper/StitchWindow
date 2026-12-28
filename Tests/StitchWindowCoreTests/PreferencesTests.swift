@@ -33,12 +33,15 @@ final class PreferencesTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = PreferencesFile(url: folder.appendingPathComponent("nested/preferences.json"))
         XCTAssertEqual(file.read(), Preferences())
+        // 只读取不会留下文件，中途退出开场引导后下次还会出现。
+        XCTAssertFalse(file.exists)
 
         var preferences = Preferences()
         preferences.theme = .light
         preferences.hostedApps = [HostedAppEntry(bundleID: "b", path: "/b.app")]
         preferences.sharedWindowSize = CGSize(width: 900, height: 700)
         try file.write(preferences)
+        XCTAssertTrue(file.exists)
         XCTAssertEqual(file.read(), preferences)
 
         try Data("not json".utf8).write(to: file.url)

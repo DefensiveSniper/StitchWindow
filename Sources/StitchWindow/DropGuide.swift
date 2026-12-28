@@ -37,11 +37,11 @@ final class DropGuide {
     private(set) var target: Target?
     private var pending: DispatchWorkItem?
 
-    init(controller: StitchController, host: NSPanel, rail source: RailView, app: NSRunningApplication) {
+    init(controller: RailSource, host: NSPanel, rail source: RailView, id: String?, icon: NSImage) {
         self.host = host
         self.source = source
-        icon = app.icon ?? NSImage()
-        isHosted = controller.apps.contains { $0.id == app.bundleIdentifier }
+        self.icon = icon
+        isHosted = controller.apps.contains { $0.id == id }
         palette = .current(controller.preferences.theme)
         rail = RailView(controller: controller)
         pocket = PocketView(icon: icon, palette: palette)

@@ -21,7 +21,7 @@ final class SettingsView: NSView {
         /// 窗口高度随内容变化。
         @MainActor var height: CGFloat {
             switch self {
-            case .general: return UsageReporter.isAvailable ? 476 : 424
+            case .general: return UsageReporter.isAvailable ? 530 : 478
             case .stage: return 370
             case .shortcuts: return 496
             }
@@ -34,6 +34,7 @@ final class SettingsView: NSView {
     private static var pageWidth: CGFloat { width - railWidth - margin * 3 - pageInset * 2 }
 
     private let controller: StitchController
+    private let onPractice: () -> Void
     private let rail = NSView()
     private let content = NSView()
     private var page = Page.general
@@ -49,8 +50,9 @@ final class SettingsView: NSView {
     private weak var usageToggle: ToggleButton?
     private weak var loginMessage: NSTextField?
 
-    init(controller: StitchController) {
+    init(controller: StitchController, onPractice: @escaping () -> Void) {
         self.controller = controller
+        self.onPractice = onPractice
         palette = .current(controller.preferences.theme)
         wasStageEnabled = controller.stageEnabled
         super.init(frame: NSRect(x: 0, y: 0, width: Self.width, height: page.height))
@@ -214,6 +216,7 @@ final class SettingsView: NSView {
             self?.controller.setSharesUsage($0)
         }
         usageToggle = usage
+        let practice = PillButton("再练一遍", style: .secondary, palette: palette) { [weak self] in self?.onPractice() }
         let quit = PillButton("退出", style: .danger, palette: palette) { NSApp.terminate(nil) }
         let sharing: [(NSView, CGFloat)] = UsageReporter.isAvailable
             ? [(divider(), 14), (row("匿名统计使用人数", usage), 14)] : []
@@ -226,6 +229,8 @@ final class SettingsView: NSView {
             (row("自动检查更新", automatic), 11),
             (updateRow(), 11)
         ] + sharing + [
+            (divider(), 11),
+            (row("开场引导", practice), 11),
             (divider(), 11),
             (row("退出 StitchWindow", quit), 0)
         ])

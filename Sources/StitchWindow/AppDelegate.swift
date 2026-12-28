@@ -7,6 +7,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var host = HostPanelController(controller: controller, actions: self)
     private lazy var dialogs = DialogPresenter(controller: controller)
     private var statusBar: StatusBarController?
+    /// 开场引导进行期间不为空。
+    private var practice: PracticeController?
     /// 需要一直保留的监听：系统外观与终止信号。
     private var watchers: [Any] = []
 
@@ -20,33 +22,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.mainMenu = makeMainMenu()
         controller.delegate = self
-        statusBar = StatusBarController(controller: controller) { [weak self] in self?.railShowSettings() }
-        stitchDidChange()
+        dialogs.onPractice = { [weak self] in self?.replayPractice() }
         watchers.append(NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
             DispatchQueue.main.async { self?.stitchDidChange() }
         })
         // Ctrl-C 或 `kill` 也走正常退出，保证恢复被隐藏的窗口。
         watchers += [SIGINT, SIGTERM].map(Self.quit(on:))
+        if controller.isFirstRun { introduce() } else { begin() }
+    }
+
+    private func begin() {
+        statusBar = StatusBarController(controller: controller) { [weak self] in self?.railShowSettings() }
+        stitchDidChange()
         controller.start()
         controller.updates.setAutomatic(controller.preferences.checksForUpdates)
         controller.usage.setEnabled(controller.preferences.sharesUsage)
     }
 
+    // MARK: - 开场引导
+
+    /// 首次打开先练习，结束后才开始管理真实窗口。中途退出时，下次重新开始。
+    private func introduce() {
+        let needsTrust = !AX.isTrusted
+        let practice = PracticeController(
+            preferences: controller.preferences, isReplay: false,
+            ending: (needsTrust ? "打开权限，开始使用" : "开始使用", { [weak self] in
+                guard let self, let practice = self.practice else { return }
+                self.practice = nil
+                self.controller.finishFirstRun()
+                // 真实的底板出现在同一个位置，看起来是同一个窗口。
+                self.host.startOrigin = practice.panel.frame.origin
+                self.begin()
+                practice.close()
+                if needsTrust { AX.openTrustSettings() }
+            })
+        )
+        self.practice = practice
+        NSApp.activate(ignoringOtherApps: true)
+        practice.start()
+    }
+
+    private func replayPractice() {
+        guard practice == nil else { return }
+        dialogs.close(returningFocus: false)
+        let practice = PracticeController(
+            preferences: controller.preferences, isReplay: true,
+            ending: ("完成", { [weak self] in
+                guard let self, let practice = self.practice else { return }
+                self.practice = nil
+                practice.close()
+                self.controller.returnFocus()
+            })
+        )
+        self.practice = practice
+        NSApp.activate(ignoringOtherApps: true)
+        practice.start()
+    }
+
     func applicationDidBecomeActive(_ notification: Notification) {
+        if let practice { return practice.showWindow() }
         // 系统隐藏其他应用时也会激活底板，只有明确的重新打开请求才能恢复窗口。
         controller.reorder()
     }
 
+    func applicationDidResignActive(_ notification: Notification) { practice?.showHint() }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !dialogs.isPresenting { controller.showMain() }
+        if let practice { practice.showWindow() } else if !dialogs.isPresenting { controller.showMain() }
         return false
     }
 
     func applicationDidChangeScreenParameters(_ notification: Notification) {
+        practice?.screensChanged()
         controller.screensChanged()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        // 首次练习还没结束时不能写配置，否则下次不再出现。
+        guard statusBar != nil else { return }
         controller.shutdown()
     }
 
@@ -82,6 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 extension AppDelegate: StitchControllerDelegate {
     func stitchDidChange() {
+        practice?.update(controller.preferences)
         host.reload()
         dialogs.reload()
     }
@@ -108,6 +162,9 @@ extension AppDelegate: StitchControllerDelegate {
 
 extension AppDelegate: RailViewDelegate {
     func railShowApps() { host.showAddPanel { [weak self] in self?.dialogs.chooseApp() } }
-    func railShowSettings() { dialogs.showSettings() }
+    func railShowSettings() {
+        // 练习时先不打开设置，窗口会叠在一起。
+        if practice == nil { dialogs.showSettings() }
+    }
     func railShowUpdate() { host.showUpdate() }
 }

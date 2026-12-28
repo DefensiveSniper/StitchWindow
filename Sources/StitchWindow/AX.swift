@@ -20,6 +20,13 @@ enum AX {
         _ = AXIsProcessTrustedWithOptions([showPrompt: true] as CFDictionary)
     }
 
+    static func openTrustSettings() {
+        requestTrust()
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     static func application(_ pid: pid_t) -> AXUIElement {
         let element = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(element, timeout)

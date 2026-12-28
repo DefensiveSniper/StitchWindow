@@ -1,6 +1,14 @@
 import AppKit
 import StitchWindowCore
 
+/// 新增面板里的一个应用。
+struct AddChoice {
+    let id: String
+    let name: String
+    let icon: NSImage?
+    let url: URL
+}
+
 /// 新增按钮的面板，列出可以加入的应用。选中的图标飞进侧栏。
 @MainActor
 final class AddPanel: GrowthPanel {
@@ -25,9 +33,9 @@ final class AddPanel: GrowthPanel {
     private let rail: Rail
     private var flight: Flight?
 
-    init(host: NSRect, hosted: [String], palette: Palette, rail: Rail, onChooseOther: @escaping () -> Void, onClose: @escaping () -> Void) {
+    init(host: NSRect, choices: [AddChoice], palette: Palette, rail: Rail, onChooseOther: (() -> Void)?, onClose: @escaping () -> Void) {
         self.rail = rail
-        let list = AddList(apps: Self.candidates(excluding: hosted), palette: palette)
+        let list = AddList(apps: choices, showsOther: onChooseOther != nil, palette: palette)
         super.init(
             title: "添加应用", host: host, palette: palette, width: 228, content: list, showsPlus: true,
             button: rail.button, onClose: onClose
@@ -35,7 +43,7 @@ final class AddPanel: GrowthPanel {
         list.onPick = { [weak self] app, icon in self?.pick(app, from: icon) }
         list.onChooseOther = { [weak self] in
             self?.close()
-            onChooseOther()
+            onChooseOther?()
         }
     }
 
@@ -44,18 +52,22 @@ final class AddPanel: GrowthPanel {
         flight = nil
     }
 
-    private static func candidates(excluding hosted: [String]) -> [NSRunningApplication] {
+    static func candidates(excluding hosted: [String]) -> [AddChoice] {
         AppScanner.runningApps()
             .filter { $0.bundleURL != nil && !hosted.contains($0.bundleIdentifier ?? "") }
             .sorted { ($0.localizedName ?? "").localizedStandardCompare($1.localizedName ?? "") == .orderedAscending }
+            .compactMap { app in
+                guard let id = app.bundleIdentifier, let url = app.bundleURL else { return nil }
+                return AddChoice(id: id, name: app.localizedName ?? "", icon: app.icon, url: url)
+            }
     }
 
     // MARK: - 选中
 
-    private func pick(_ app: NSRunningApplication, from icon: NSRect) {
-        guard flight == nil, isOpening, let id = app.bundleIdentifier, let url = app.bundleURL else { return }
+    private func pick(_ app: AddChoice, from icon: NSRect) {
+        guard flight == nil, isOpening else { return }
         content.isEnabled = false
-        guard let landing = rail.insert(id, url) else { return close() }
+        guard let landing = rail.insert(app.id, app.url) else { return close() }
         let layer = view.makeFlyingIcon(app.icon)
         flight = Flight(
             layer: layer, start: CGPoint(x: icon.midX, y: icon.midY),
@@ -85,10 +97,10 @@ final class AddList: NSView, GrowthContent {
     static let iconSize: CGFloat = 26
     private static let rowHeight: CGFloat = 36
     private static let padding: CGFloat = 8
-    private static let footer: CGFloat = 45
+    private var footer: CGFloat { other.isHidden ? 0 : 45 }
 
     /// 第二个参数是图标在面板视图里的位置。
-    var onPick: ((NSRunningApplication, NSRect) -> Void)?
+    var onPick: ((AddChoice, NSRect) -> Void)?
     var onChooseOther: (() -> Void)?
     var isEnabled = true { didSet { rows.forEach { $0.isEnabled = isEnabled } } }
     private let scroll = NSScrollView()
@@ -96,16 +108,17 @@ final class AddList: NSView, GrowthContent {
     private var rows: [AddRow] = []
     private let other: AddRow
 
-    var preferredHeight: CGFloat { Self.padding * 2 + CGFloat(rows.count - 1) * Self.rowHeight + Self.footer }
+    var preferredHeight: CGFloat { Self.padding * 2 + CGFloat(rows.count - 1) * Self.rowHeight + footer }
 
-    init(apps: [NSRunningApplication], palette: Palette) {
+    init(apps: [AddChoice], showsOther: Bool, palette: Palette) {
         weak var target: AddList?
         other = AddRow(title: "选择其他应用…", icon: nil, palette: palette) { _ in target?.onChooseOther?() }
         super.init(frame: .zero)
         target = self
+        other.isHidden = !showsOther
         let list = FlippedView()
         let appRows = apps.map { app in
-            AddRow(title: app.localizedName ?? "", icon: app.icon, palette: palette) { [weak self] row in
+            AddRow(title: app.name, icon: app.icon, palette: palette) { [weak self] row in
                 guard let self, let view = self.superview else { return }
                 self.onPick?(app, row.convert(row.iconFrame, to: view))
                 row.isTaken = true
@@ -136,8 +149,8 @@ final class AddList: NSView, GrowthContent {
     override func layout() {
         super.layout()
         let inner = bounds.width - Self.padding * 2
-        let bottom = bounds.height - Self.padding - Self.footer
-        line.isHidden = rows.count == 1
+        let bottom = bounds.height - Self.padding - footer
+        line.isHidden = rows.count == 1 || other.isHidden
         scroll.frame = NSRect(x: 0, y: Self.padding, width: bounds.width, height: max(0, bottom - Self.padding))
         scroll.documentView?.setFrameSize(NSSize(width: bounds.width, height: scroll.documentView?.frame.height ?? 0))
         for row in rows where row !== other { row.setFrameSize(NSSize(width: inner, height: Self.rowHeight - 2)) }

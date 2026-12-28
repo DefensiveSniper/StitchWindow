@@ -410,11 +410,33 @@ final class GhostCell: PlateView {
     }
 }
 
+/// 侧栏显示的内容和它能发起的操作。真实窗口与练习窗口各有一份实现。
+@MainActor
+protocol RailSource: AnyObject {
+    var apps: [HostedApp] { get }
+    var activeID: String? { get }
+    var isGrouping: Bool { get }
+    var stageEnabled: Bool { get }
+    var preferences: Preferences { get }
+    var updates: UpdateChecker { get }
+    func icon(for app: HostedApp) -> NSImage
+    func add(_ url: URL, opening: Bool)
+    func activate(_ id: String)
+    func move(_ id: String, to index: Int)
+    func remove(_ id: String)
+    func releaseToDesktop(_ id: String, at point: CGPoint)
+    func reorderNow()
+}
+
+extension StitchController: RailSource {
+    func add(_ url: URL, opening: Bool) { add(url, dropped: nil, opening: opening, at: nil) }
+}
+
 /// 左侧应用栏。
 final class RailView: PlateView {
     weak var delegate: RailViewDelegate?
 
-    private let controller: StitchController
+    private let controller: RailSource
     private var palette = Palette.light
     private let scroll = NSScrollView()
     private let list = PlateView()
@@ -427,7 +449,7 @@ final class RailView: PlateView {
     private let settings = IconCell(symbol: "gearshape", title: "设置")
     let update = UpdateCell()
 
-    init(controller: StitchController) {
+    init(controller: RailSource) {
         self.controller = controller
         super.init(frame: .zero)
         wantsLayer = true
@@ -581,7 +603,7 @@ final class RailView: PlateView {
         DispatchQueue.main.async { [controller] in
             // 图标落下前用户可能已经移除该应用。
             guard controller.apps.contains(where: { $0.id == id }) else { return }
-            controller.add(url)
+            controller.add(url, opening: true)
         }
     }
 
@@ -697,6 +719,11 @@ final class RailView: PlateView {
     }
 
     /// 从上到下参与移动的格子。新增按钮排在最后，只会被推开。
+    var isDragging: Bool { drag != nil }
+    /// 开始或结束拖动图标。
+    var onDragChange: (() -> Void)?
+    func cell(for id: String) -> RailCell? { cells.first { $0.app.id == id } }
+
     private var movable: [RailCell] { cells.filter { !$0.isHidden } + [add] }
 
     private func dragged(_ cell: AppCell, _ event: NSEvent) {
@@ -711,6 +738,7 @@ final class RailView: PlateView {
             drag = Drag(cell: cell, plan: DragReorder(source: index, count: cells.count), grab: grab, preview: preview)
             cell.tile.isHidden = true
             nameTag.hide()
+            onDragChange?()
             clock.start()
         }
         guard var drag else { return }
@@ -756,6 +784,7 @@ final class RailView: PlateView {
             if destination != drag.plan.source { controller.move(cell.app.id, to: destination) }
         }
         cells.forEach { $0.syncHover() }
+        onDragChange?()
     }
 
     /// 被拖的图标紧跟指针，其余由弹簧带向各自的位置。
@@ -786,6 +815,8 @@ final class RailView: PlateView {
         springs = [:]
         drag = nil
         layoutCells()
+        // 图标从静止的指针下移开时，系统不会补发离开事件。
+        for cell in cells + [add] where cell.isHovering { cell.syncHover() }
     }
 
     // MARK: - 右键菜单

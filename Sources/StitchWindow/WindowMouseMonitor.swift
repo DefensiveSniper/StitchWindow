@@ -125,7 +125,7 @@ final class WindowMouseMonitor {
                 guide.update(point)
             } else if let rail = controller.dropRail,
                       StageGrouper.canDrop(source, at: point, host: host, client: controller.dropClientID) {
-                guide = DropGuide(controller: controller, host: host, rail: rail, app: source.app)
+                guide = DropGuide(controller: controller, host: host, rail: rail, id: source.app.bundleIdentifier, icon: source.app.icon ?? NSImage())
                 guide?.update(point)
             }
             return

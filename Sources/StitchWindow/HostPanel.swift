@@ -43,6 +43,8 @@ final class HostPanelController {
     private let welcome: WelcomeView
     private var growth: GrowthPanel?
     private var serverOrigin: CGPoint?
+    /// 首次显示欢迎页的位置，默认在屏幕中央。
+    var startOrigin: CGPoint?
 
     init(controller: StitchController, actions: RailViewDelegate) {
         self.controller = controller
@@ -90,7 +92,7 @@ final class HostPanelController {
         rail.revealAddButton()
         present(from: rail.add) { [rail, controller, panel] onClose in
             AddPanel(
-                host: panel.frame, hosted: controller.apps.map(\.id), palette: .current(controller.preferences.theme),
+                host: panel.frame, choices: AddPanel.candidates(excluding: controller.apps.map(\.id)), palette: .current(controller.preferences.theme),
                 rail: AddPanel.Rail(
                     button: { rail.center(of: rail.add) },
                     insert: { rail.insert($0, url: $1) },
@@ -186,7 +188,8 @@ final class HostPanelController {
             let visible = (panel.screen ?? NSScreen.main)?.visibleFrame ?? .zero
             let origin = panel.isVisible
                 ? NSPoint(x: panel.frame.minX, y: panel.frame.maxY - size.height)
-                : NSPoint(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2)
+                : startOrigin ?? NSPoint(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2)
+            startOrigin = nil
             panel.setFrame(NSRect(origin: origin, size: size), display: true)
             layout()
             panel.orderFrontRegardless()
@@ -354,9 +357,6 @@ final class WelcomeView: PlateView {
 
     @objc private func primaryAction() {
         guard !controller.isTrusted else { return showApps() }
-        AX.requestTrust()
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
-        }
+        AX.openTrustSettings()
     }
 }
