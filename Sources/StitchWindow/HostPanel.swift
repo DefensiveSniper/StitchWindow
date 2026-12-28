@@ -39,7 +39,7 @@ final class HostPanelController {
     let panel: HostPanel
     private let controller: StitchController
     private let plate: BackplateView
-    private let rail: RailView
+    let rail: RailView
     private let welcome: WelcomeView
     private var growth: GrowthPanel?
     private var serverOrigin: CGPoint?

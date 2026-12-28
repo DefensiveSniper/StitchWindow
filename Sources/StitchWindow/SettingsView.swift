@@ -262,7 +262,7 @@ final class SettingsView: NSView {
 
     private func stagePage() -> NSView {
         let status = controller.stageEnabled ? "台前调度已开启，加入的应用会自动合为一组。" : "台前调度已关闭，开启后会自动合组。"
-        let note = label(status + "拖动缩略图或同组窗口到内容区，看到提示后松开即可加入。侧栏图标上下拖动排序，拖到桌面独立使用，拖到左侧缩略图区域移出分组。",
+        let note = label(status + "把缩略图或同组窗口拖到侧栏，图标让出位置后松开即可加入。侧栏图标上下拖动排序，拖到桌面独立使用，拖到左侧缩略图区域移出分组。",
                          size: 13, color: palette.secondaryText, wraps: true)
         note.widthAnchor.constraint(equalToConstant: Self.pageWidth).isActive = true
         let picture = StagePicture(palette: palette)

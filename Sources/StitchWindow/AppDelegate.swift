@@ -95,6 +95,7 @@ extension AppDelegate: StitchControllerDelegate {
     }
 
     var stitchPanel: NSPanel { host.panel }
+    var stitchRail: RailView { host.rail }
 
     func stitchSetGrouped(_ grouped: Bool) {
         host.setGrouped(grouped)

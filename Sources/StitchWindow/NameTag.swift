@@ -40,9 +40,9 @@ final class NameTag {
     }
 
     /// `cell` 是图标所在的格子，标签跟着它走。
-    func show(_ name: String, for cell: NSView, palette: Palette) {
-        guard let window = cell.window else { return }
-        owner = cell
+    func show(_ name: String, for cell: NSView, palette: Palette, in owner: NSWindow? = nil) {
+        guard let window = owner ?? cell.window else { return }
+        self.owner = cell
         isShown = true
         if panel.frame != window.frame || !panel.isVisible {
             var frame = window.frame
@@ -91,6 +91,9 @@ final class NameTag {
         if let frame, frame.origin == panel.frame.origin, frame.height == panel.frame.height { return }
         finish()
     }
+
+    /// 不播放动画，立即收起。
+    func close() { finish() }
 
     private func finish() {
         isShown = false

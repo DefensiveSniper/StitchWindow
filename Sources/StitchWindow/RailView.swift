@@ -267,27 +267,46 @@ final class AppCell: RailCell {
 /// 不响应点击，和空白处一样可以拖动窗口。
 private final class LogoView: PlateView {
     var palette = Palette.light { didSet { needsDisplay = true } }
+    /// 用 swift run 直接运行时没有版本号。
+    private let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .image }
-    override func accessibilityLabel() -> String? { "StitchWindow" }
+    override func accessibilityLabel() -> String? { version.map { "StitchWindow \($0)" } ?? "StitchWindow" }
 
     override func draw(_ dirtyRect: NSRect) {
         ProductMark.draw(
             in: NSRect(x: bounds.midX - 16, y: 2, width: 32, height: 32 / ProductMark.aspectRatio),
             shapes: palette.secondaryText.withAlphaComponent(0.42), stitches: palette.seam
         )
-        // 与应用列表之间的分隔。
-        let stitches = NSBezierPath()
-        stitches.lineWidth = 1.8
-        stitches.lineCapStyle = .round
-        for index in 0..<4 {
-            let x = bounds.midX - 17.25 + CGFloat(index) * 10
-            stitches.move(to: NSPoint(x: x, y: 42))
-            stitches.line(to: NSPoint(x: x + 4.5, y: 42))
+        drawSeam(at: 42)
+    }
+
+    /// 与应用列表之间的缝线，版本号缝在中间，两边各留两针。
+    private func drawSeam(at y: CGFloat) {
+        let stitch: CGFloat = 4.5
+        var starts = (0..<4).map { bounds.midX - 17.25 + CGFloat($0) * 10 }
+        if let version {
+            let label = NSAttributedString(string: version, attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium), .kern: 0.4,
+                .foregroundColor: palette.secondaryText
+            ])
+            let size = label.size()
+            label.draw(at: NSPoint(x: bounds.midX - size.width / 2 + 0.2, y: y - size.height / 2))
+            // 版本号变长时从外侧开始减针。
+            let edge = size.width / 2 + 4.5
+            starts = [edge, edge + 8.5].filter { bounds.midX - $0 - stitch >= 4 }
+                .flatMap { [bounds.midX + $0, bounds.midX - $0 - stitch] }
+        }
+        let seam = NSBezierPath()
+        seam.lineWidth = 1.8
+        seam.lineCapStyle = .round
+        for x in starts {
+            seam.move(to: NSPoint(x: x, y: y))
+            seam.line(to: NSPoint(x: x + stitch, y: y))
         }
         palette.seam.setStroke()
-        stitches.stroke()
+        seam.stroke()
     }
 }
 
@@ -354,6 +373,43 @@ final class UpdateCell: RailCell {
     }
 }
 
+/// 拖入时让出的位置：缝线虚框和应用图标。
+final class GhostCell: PlateView {
+    private let frameLayer = CAShapeLayer()
+    private let picture = CALayer()
+
+    func show(_ icon: NSImage, palette: Palette) {
+        wantsLayer = true
+        if frameLayer.superlayer == nil { layer?.addSublayer(frameLayer); layer?.addSublayer(picture) }
+        frameLayer.strokeColor = palette.seam.cgColor
+        frameLayer.fillColor = palette.seam.withAlphaComponent(0.1).cgColor
+        frameLayer.lineWidth = 1.6
+        frameLayer.lineDashPattern = [5, 4]
+        picture.contentsScale = 3
+        picture.contents = icon.layerContents(forContentsScale: 3)
+        picture.contentsGravity = .resizeAspect
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let box = CGRect(x: bounds.midX - 24, y: bounds.midY - 24, width: 48, height: 48)
+        frameLayer.path = CGPath(roundedRect: box, cornerWidth: 13, cornerHeight: 13, transform: nil)
+        picture.frame = box.insetBy(dx: 4, dy: 4)
+        CATransaction.commit()
+        guard picture.animation(forKey: "in") == nil else { return }
+        let grow = CASpringAnimation(keyPath: "transform.scale")
+        grow.fromValue = 0.5
+        grow.toValue = 1
+        grow.stiffness = 320
+        grow.damping = 17
+        grow.duration = grow.settlingDuration
+        picture.add(grow, forKey: "in")
+    }
+}
+
 /// 左侧应用栏。
 final class RailView: PlateView {
     weak var delegate: RailViewDelegate?
@@ -401,11 +457,13 @@ final class RailView: PlateView {
     override func scrollWheel(with event: NSEvent) { scroll.scrollWheel(with: event) }
 
     let nameTag = NameTag()
+    /// 拖入引导期间由引导显示提示，不再显示名称。
+    var showsNames = true { didSet { if !showsNames { nameTag.hide() } } }
 
     private func showName(_ cell: RailCell) {
         cell.onHover = { [weak self] cell, isHovering in
             guard let self else { return }
-            if isHovering, self.drag == nil { self.nameTag.show(cell.name, for: cell, palette: self.palette) }
+            if isHovering, self.drag == nil, self.showsNames { self.nameTag.show(cell.name, for: cell, palette: self.palette) }
             else { self.nameTag.hide(for: cell) }
         }
     }
@@ -499,7 +557,7 @@ final class RailView: PlateView {
             needsLayout = true
         }
         update.show(controller.updates.state, palette: palette)
-        if !isHidden, update.isHovering { nameTag.show(update.name, for: update, palette: palette) }
+        if !isHidden, update.isHovering, showsNames { nameTag.show(update.name, for: update, palette: palette) }
     }
 
     /// 加入应用并返回它在侧栏里的中心。
@@ -560,13 +618,70 @@ final class RailView: PlateView {
     private func layoutCells() {
         // 移动过程中位置由弹簧决定。
         if !clock.isRunning {
-            for (index, cell) in movable.enumerated() { cell.frame = slot(index) }
+            for (index, cell) in movable.enumerated() { cell.frame = slot(opened(index)) }
         }
-        list.setFrameSize(NSSize(width: bounds.width, height: max(scroll.bounds.height, slot(cells.count).maxY + 4)))
+        list.setFrameSize(NSSize(width: bounds.width, height: max(scroll.bounds.height, slot(cells.count + (gap == nil ? 0 : 1)).maxY + 4)))
     }
 
     private func slot(_ index: Int) -> NSRect {
         NSRect(x: 0, y: CGFloat(index) * AppCell.height + 15, width: bounds.width, height: AppCell.height)
+    }
+
+    // MARK: - 拖入
+
+    /// 拖入的窗口将插入的位置。它后面的图标和新增按钮由弹簧推开一格。
+    var gap: (index: Int, icon: NSImage)? {
+        didSet {
+            guard oldValue?.index != gap?.index else { return }
+            if let gap {
+                ghost.show(gap.icon, palette: palette)
+                ghost.frame = slot(gap.index)
+                if ghost.superview == nil { list.addSubview(ghost, positioned: .below, relativeTo: nil) }
+            } else {
+                ghost.removeFromSuperview()
+            }
+            layoutCells()
+            clock.start()
+        }
+    }
+    private let ghost = GhostCell()
+    var gapAnchor: NSView? { gap == nil ? nil : ghost }
+    private var landing: DropLanding?
+
+    /// 与 `source` 停在同一个滚动位置，拖入引导盖上去时画面不变。
+    func matchScroll(of source: RailView) { scroll(to: source.scroll.contentView.bounds.minY) }
+
+    private func scroll(to offset: CGFloat, animated: Bool = false) {
+        guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            return scroll.contentView.setBoundsOrigin(NSPoint(x: 0, y: offset))
+        }
+        NSAnimationContext.runAnimationGroup {
+            $0.duration = 0.2
+            $0.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            scroll.contentView.animator().setBoundsOrigin(NSPoint(x: 0, y: offset))
+        }
+    }
+
+    private func opened(_ index: Int) -> Int { gap.map { index >= $0.index ? index + 1 : index } ?? index }
+
+    /// 为拖入的窗口让出位置并返回序号。`y` 是侧栏内从上往下的位置，为空时合上空位。
+    @discardableResult
+    func open(at y: CGFloat?, icon: NSImage) -> Int? {
+        guard let y else {
+            landing = nil
+            gap = nil
+            return nil
+        }
+        var next = landing ?? DropLanding(
+            count: cells.count, rowHeight: AppCell.height, lead: slot(0).minY,
+            viewport: scroll.bounds.height, offset: scroll.contentView.bounds.minY
+        )
+        let offset = next.offset
+        next.move(to: y - scroll.frame.minY)
+        landing = next
+        gap = (next.index, icon)
+        if next.offset != offset { scroll(to: next.offset, animated: true) }
+        return next.index
     }
 
     // MARK: - 拖动排序
@@ -648,7 +763,7 @@ final class RailView: PlateView {
         let isSimplified = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         var isResting = drag == nil
         for (index, cell) in movable.enumerated() {
-            let place = drag.map { $0.plan.position(of: index, travel: $0.travel, detaching: $0.detaching) } ?? CGFloat(index)
+            let place = drag.map { $0.plan.position(of: index, travel: $0.travel, detaching: $0.detaching) } ?? CGFloat(opened(index))
             let target = slot(0).minY + place * AppCell.height
             var spring = springs[ObjectIdentifier(cell)] ?? Spring(position: cell.frame.minY)
             if cell === drag?.cell {

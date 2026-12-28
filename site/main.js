@@ -19,6 +19,17 @@ const dmg = $('.dmg');
 const replay = $('.replay');
 const wins = Object.fromEntries($$('.win').map(el => [el.dataset.app, el]));
 const icons = Object.fromEntries($$('.app').map(el => [el.dataset.app, el]));
+
+// 拖回侧栏时盖在被拖窗口上面的侧栏
+const guide = document.createElement('div');
+guide.className = 'guide';
+guide.append($('.strip').cloneNode(true));
+const hole = document.createElement('i');
+hole.className = 'hole';
+hole.innerHTML = '<img src="icons/lark.webp" alt="">';
+$('.strip', guide).append(hole);
+tip.before(guide);
+
 for (const [app, win] of Object.entries(wins)) win.innerHTML = `<div class="fit">${APPS[app].h}</div>`;
 
 /* ---------- 舞台坐标 ---------- */
@@ -142,6 +153,28 @@ function hint(app) {
   const { x, y } = slot(app);
   tip.style.transform = `translate(${x + 30}px, ${y - 17}px)`;
 }
+function say(text, y) {
+  tip.classList.toggle('open', !!text);
+  if (!text) return;
+  $('b', tip).textContent = text;
+  tip.style.transform = `translate(${rect.x + 70}px, ${y - 13}px)`;
+}
+/** 显示引导侧栏，`gap` 是让出来的位置。 */
+function lead(gap) {
+  guide.classList.add('open');
+  guide.style.height = `${rect.h}px`;
+  guide.style.transform = `translate(${rect.x}px, ${rect.y}px)`;
+  const at = index => `translateY(${slotY(index + (index >= gap ? 1 : 0))}px)`;
+  for (const icon of $$('.app', guide)) {
+    const index = dock.indexOf(icon.dataset.app);
+    icon.classList.toggle('off', index < 0);
+    icon.classList.toggle('on', icon.dataset.app === active);
+    if (index >= 0) icon.style.transform = at(index);
+  }
+  $('.plus', guide).style.transform = at(dock.length);
+  hole.classList.toggle('open', gap !== undefined);
+  if (gap !== undefined) hole.style.transform = `translateY(${slotY(gap)}px)`;
+}
 async function pick(app) {
   await glide(slot(app));
   hint(app);
@@ -223,7 +256,38 @@ const scenes = {
       void canvas.offsetWidth;
       canvas.classList.remove('direct');
       this.end();
-      await wait(1000);
+      await wait(1900);
+      await this.back(1);
+    },
+    /** 拖着窗口标题栏回到侧栏的第 `place` 个位置。 */
+    async back(place) {
+      const home = outside.lark;
+      const grab = { x: home.x + home.w * .55, y: home.y + 24 };
+      await glide(grab);
+      await wait(160);
+      cursor.classList.add('down');
+      canvas.classList.add('direct');
+      const follow = () => { outside.lark = { ...home, x: home.x + pointer.x - grab.x, y: home.y + pointer.y - grab.y }; render(); };
+      await glide({ x: rect.x + rect.w * .62, y: rect.y + rect.h * .4 }, 800, follow);
+      lead();
+      say('拖到侧栏加入', rect.y + 8 + slotY(dock.length) + 19);
+      await wait(600);
+      say();
+      const y = rect.y + 8 + slotY(place) + 19;
+      await glide({ x: rect.x + 42, y: y + 3 }, 750, t => { follow(); if (t > .8) lead(place); });
+      say('松开以加入', y);
+      await wait(700);
+      say();
+      cursor.classList.remove('down');
+      canvas.classList.remove('direct');
+      dock = [...dock.slice(0, place), 'lark', ...dock.slice(place)];
+      outside = {};
+      show('lark');
+      await wait(260);
+      guide.classList.remove('open');
+      hole.classList.remove('open');
+      await glide({ x: rect.x + rect.w * .6, y: rect.y + rect.h * .6 }, 700);
+      await wait(500);
     },
     end: () => { dock = dock.filter(app => app !== 'lark'); outside = { lark: { ...L.out, z: 6 } }; render(); },
   },
@@ -296,6 +360,8 @@ function tidy() {
   cursor.classList.remove('down');
   cursor.style.opacity = ghost.style.opacity = 0;
   menu.classList.remove('open');
+  guide.classList.remove('open');
+  hole.classList.remove('open');
   plus.classList.remove('hot');
   $('[data-pick]').classList.remove('hot');
   $('figure img', dmg).style.transform = '';

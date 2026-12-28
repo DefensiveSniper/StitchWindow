@@ -145,6 +145,16 @@ footer a { text-underline-offset: .2em; text-decoration-thickness: 1px; }
 .menu p.hot { background: rgb(255 255 255 / .16); }
 .menu img { width: 25px; height: 25px; }
 .menu small { display: block; margin-top: 6px; padding: 8px 12px 5px; border-top: 1px solid rgb(255 255 255 / .16); color: #9FAEE5; font-size: 12.5px; }
+/* 拖回侧栏时的引导：侧栏浮到被拖窗口上面，图标让出一格 */
+.guide { z-index: 8; width: 80px; background: #101820; border-radius: 22px 0 0 22px; opacity: 0; transition: opacity .16s; }
+.guide.open { opacity: 1; }
+.guide .strip { background: #33302B; }
+.guide .strip::after { content: ""; position: absolute; inset: 3px; border: 2px dashed var(--thread); border-radius: 15px; }
+.guide .app { pointer-events: none; }
+.guide .hole { display: grid; place-items: center; width: 42px; height: 42px; margin: -2px 0 0 -1px; border: 1.6px dashed var(--thread); border-radius: 12px; background: rgb(255 181 73 / .12); opacity: 0; }
+.guide .hole img { width: 34px; height: 34px; scale: .5; transition: scale .35s var(--ease); }
+.guide .hole.open { opacity: 1; }
+.guide .hole.open img { scale: 1; }
 .tip { z-index: 9; display: flex; align-items: center; opacity: 0; transition: opacity .12s, transform .3s var(--ease); }
 .tip.open { opacity: 1; }
 .tip svg { width: 20px; height: 26px; margin-right: -5px; z-index: 1; fill: none; stroke: var(--thread); stroke-width: 3.2; stroke-linecap: round; }

@@ -19,6 +19,7 @@ protocol StitchControllerDelegate: AnyObject {
     /// 把底板排到指定窗口正下方。
     func stitchOrderHost(below windowNumber: Int)
     var stitchPanel: NSPanel { get }
+    var stitchRail: RailView { get }
     func stitchSetGrouped(_ grouped: Bool)
     func stitchShowNotice(_ text: String)
 }
@@ -723,6 +724,7 @@ final class StitchController {
         return host
     }
 
+    var dropRail: RailView? { delegate?.stitchRail }
     var dropClientID: Int? {
         guard mode == .stitched, let activeID, let window = snapshots[activeID]?.window else { return nil }
         return AX.windowID(window.ref.element)
@@ -889,7 +891,7 @@ final class StitchController {
                 reconcileActive()
             }
             if !failed.isEmpty && stageEnabled {
-                delegate?.stitchShowNotice("请将「\(failed.joined(separator: "、"))」拖入 StitchWindow 完成合组")
+                delegate?.stitchShowNotice("请将「\(failed.joined(separator: "、"))」拖到侧栏完成合组")
             }
         }
     }
@@ -1093,7 +1095,7 @@ final class StitchController {
 
     /// 加入并切换到该应用；未运行时会启动它。
     /// `opening` 为否时只加入侧栏，不切换过去。
-    func add(_ url: URL, dropped: AXRef? = nil, opening: Bool = true) {
+    func add(_ url: URL, dropped: AXRef? = nil, opening: Bool = true, at index: Int? = nil) {
         guard let bundleID = Bundle(url: url)?.bundleIdentifier else {
             delegate?.stitchShowNotice("无法识别这个应用")
             return
@@ -1106,7 +1108,8 @@ final class StitchController {
         }
         if !apps.contains(where: { $0.id == bundleID }) {
             let entry = HostedAppEntry(bundleID: bundleID, path: url.path)
-            apps.append(HostedApp(entry: entry, name: Self.displayName(url.path)))
+            let app = HostedApp(entry: entry, name: Self.displayName(url.path))
+            apps.insert(app, at: min(index ?? apps.count, apps.count))
             save()
             delegate?.stitchDidChange()
         }

@@ -8,7 +8,7 @@ final class WindowMouseMonitor {
     private var tap: CFMachPort?
     private var titleClick: TitleClick?
     private var source: StageGrouper.DragSource?
-    private var overlay: NSPanel?
+    private var guide: DropGuide?
     private var confirmation: Task<Void, Never>?
 
     init(controller: StitchController) {
@@ -90,8 +90,8 @@ final class WindowMouseMonitor {
     private func reset() {
         confirmation?.cancel()
         confirmation = nil
-        overlay?.orderOut(nil)
-        overlay = nil
+        guide?.finish()
+        guide = nil
         source = nil
     }
 
@@ -117,80 +117,38 @@ final class WindowMouseMonitor {
         }
         guard let source else { return }
         guard let host = controller.dropHost, !source.app.isTerminated else { return reset() }
-        let content = Metrics.layout.client(in: Screens.toAX(host.frame))
-        let inside = content.contains(point)
+        let inside = Screens.toAX(host.frame).contains(point)
         if type == .leftMouseDragged {
             if !inside {
-                overlay?.orderOut(nil)
-            } else if overlay?.isVisible != true,
+                guide?.hide()
+            } else if let guide {
+                guide.update(point)
+            } else if let rail = controller.dropRail,
                       StageGrouper.canDrop(source, at: point, host: host, client: controller.dropClientID) {
-                let panel = overlay ?? DragPanel(view: StageDropView(app: source.app, palette: .current(controller.preferences.theme)))
-                panel.setFrame(Screens.toAppKit(content), display: true)
-                panel.orderFrontRegardless()
-                overlay = panel
+                guide = DropGuide(controller: controller, host: host, rail: rail, app: source.app)
+                guide?.update(point)
             }
             return
         }
 
         guard type == .leftMouseUp else { return }
-        let accept = inside && overlay?.isVisible == true
+        let target = inside ? guide?.target : nil
+        let shown = guide
+        guide = nil
         reset()
-        guard accept, StageGrouper.canDrop(source, at: point, host: host, client: controller.dropClientID) else { return }
-        confirmation = Task { @MainActor [weak controller] in
-            guard let ref = await StageGrouper.droppedWindow(source, host: host),
-                  !Task.isCancelled, let controller, controller.dropHost === host,
-                  let url = source.app.bundleURL else { return }
-            controller.add(url, dropped: ref)
+        guard let target, StageGrouper.canDrop(source, at: point, host: host, client: controller.dropClientID) else {
+            shown?.finish()
+            return
         }
-    }
-}
-
-private final class StageDropView: NSView {
-    private let palette: Palette
-
-    init(app: NSRunningApplication, palette: Palette) {
-        self.palette = palette
-        super.init(frame: .zero)
-        let icon = NSImageView()
-        icon.image = app.icon
-        icon.imageScaling = .scaleProportionallyUpOrDown
-        let title = NSTextField(labelWithString: "松开以加入 StitchWindow")
-        title.font = .systemFont(ofSize: 19, weight: .semibold)
-        title.textColor = palette.text
-        let note = NSTextField(labelWithString: "将「" + (app.localizedName ?? "此应用") + "」添加到侧栏")
-        note.font = .systemFont(ofSize: 13)
-        note.lineBreakMode = .byTruncatingMiddle
-        note.textColor = palette.secondaryText
-        let stack = NSStackView(views: [icon, title, note])
-        stack.orientation = .vertical
-        stack.alignment = .centerX
-        stack.spacing = 6
-        stack.setCustomSpacing(14, after: icon)
-        stack.edgeInsets = NSEdgeInsets(top: 24, left: 0, bottom: 26, right: 0)
-        stack.wantsLayer = true
-        stack.layer?.backgroundColor = palette.surface.cgColor
-        stack.layer?.cornerCurve = .continuous
-        stack.layer?.cornerRadius = 22
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            icon.widthAnchor.constraint(equalToConstant: 56), icon.heightAnchor.constraint(equalTo: icon.widthAnchor),
-            stack.widthAnchor.constraint(equalToConstant: 288),
-            note.widthAnchor.constraint(lessThanOrEqualToConstant: 248),
-            stack.centerXAnchor.constraint(equalTo: centerXAnchor), stack.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func draw(_ dirtyRect: NSRect) {
-        palette.backdrop.withAlphaComponent(0.78).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 14, yRadius: 14).fill()
-        let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 10, dy: 10), xRadius: 12, yRadius: 12)
-        border.lineWidth = 2
-        border.setLineDash([7, 5], count: 2, phase: 0)
-        palette.accent.setStroke()
-        border.stroke()
+        confirmation = Task { @MainActor [weak controller] in
+            // 等系统放好窗口再收起引导，避免露出中间状态。
+            let ref = await StageGrouper.droppedWindow(source, host: host)
+            shown?.finish(after: ref == nil ? 0 : 0.2)
+            guard let ref, !Task.isCancelled, let controller, controller.dropHost === host,
+                  let url = source.app.bundleURL else { return }
+            var index: Int?
+            if case .slot(let place) = target { index = place }
+            controller.add(url, dropped: ref, at: index)
+        }
     }
 }
