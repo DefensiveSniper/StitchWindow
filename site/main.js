@@ -40,14 +40,14 @@ const zoomFor = width => Math.min(.88, Math.max(.6, .44 + width * .00056));
 const layouts = {
   desk: {
     w: 900, h: 640,
-    start: box(24, 70, 760, 520), base: box(20, 35, 870, 570),
+    base: box(20, 35, 870, 570),
     beside: box(0, 50, 562, 480), out: box(576, 150, 324, 440), drop: { x: 730, y: 320 },
     small: box(20, 40, 600, 450), large: box(20, 40, 870, 560),
     normal: box(80, 90, 720, 450), full: box(0, 0, 900, 640), dmg: box(60, 110, 780, 420),
   },
   phone: {
     w: 640, h: 560,
-    start: box(0, 60, 560, 440), base: box(20, 50, 600, 460),
+    base: box(20, 50, 600, 460),
     beside: box(0, 0, 470, 450), out: box(310, 210, 330, 340), drop: { x: 500, y: 400 },
     small: box(20, 40, 440, 446), large: box(20, 40, 600, 490),
     normal: box(70, 55, 480, 450), full: box(0, 0, 640, 560), dmg: box(20, 170, 600, 340),
@@ -186,15 +186,8 @@ async function pick(app) {
 }
 
 const scenes = {
-  start: {
-    pose: () => ({
-      rect: L.start, dock: all, active: 'wechat',
-      outside: {
-        claude: { ...client(L.start), x: client(L.start).x + 34, y: client(L.start).y - 6, turn: 5, z: 3 },
-        lark: { ...client(L.start), x: client(L.start).x + 64, y: client(L.start).y - 2, turn: 10, z: 2 },
-      },
-    }),
-  },
+  // 首屏放短片，舞台藏起来，先摆成下一屏的样子
+  start: { pose: () => ({ rect: L.base, dock: all, active: 'wechat' }) },
   switch: {
     pose: () => ({ rect: L.base, dock: all, active: 'wechat' }),
     async play() {
@@ -419,6 +412,7 @@ function follow() {
     else stop.removeAttribute('aria-current');
   }
   enter(name);
+  playFilm();
 }
 
 function fit() {
@@ -457,6 +451,7 @@ function goTo(section) {
 addEventListener('wheel', event => {
   if (event.ctrlKey || !event.deltaY) return; // 捏合缩放
   event.preventDefault();
+  if (cinema.open) return;
   const size = Math.abs(event.deltaY);
   const paused = event.timeStamp - lastWheel.at > 140;
   const pushed = size > lastWheel.size * 1.4 + 4;
@@ -486,28 +481,43 @@ addEventListener('resize', () => {
   follow();
 });
 
-/* ---------- 开场：散开的窗口收拢，缝成一扇 ---------- */
+/* ---------- 首屏短片 ---------- */
+
+const film = $('.film video');
+const cinema = $('.cinema');
+const screenVideo = $('video', cinema);
+// 减弱动态效果或省流量时不自动播放，只显示一张能看懂的画面
+const still = () => reduced.matches || navigator.connection?.saveData;
+
+function playFilm() {
+  if (current !== 'start' || cinema.open || document.hidden) return film.pause();
+  if (still()) { film.pause(); film.poster = 'film-still.jpg'; return; }
+  film.muted = true;
+  film.play().catch(() => { if (film.paused && !film.currentTime && current === 'start' && !cinema.open) film.poster = 'film-still.jpg'; });
+}
+function openFilm() {
+  if (!screenVideo.src) screenVideo.src = film.src;
+  cinema.showModal();
+  film.pause();
+  screenVideo.currentTime = 0;
+  screenVideo.play().catch(() => {});
+}
+$('.watch').addEventListener('click', openFilm);
+film.addEventListener('click', openFilm);
+$('.close').addEventListener('click', () => cinema.close());
+cinema.addEventListener('click', event => { if (event.target === cinema) cinema.close(); });
+cinema.addEventListener('close', () => { screenVideo.pause(); playFilm(); });
+screenVideo.addEventListener('ended', () => { if (!document.fullscreenElement) cinema.close(); });
+document.addEventListener('visibilitychange', playFilm);
+reduced.addEventListener('change', playFilm);
+
+/* ---------- 启动 ---------- */
 
 fit();
 canvas.classList.add('direct');
 follow();
-if (current === 'start' && !reduced.matches) {
-  const { w, h } = L;
-  const size = { w: w * .44, h: h * .56 };
-  outside = Object.fromEntries([
-    ['ding', .03, 0, -7], ['lark', .5, -.04, 6], ['qq', .02, .47, 5], ['chatgpt', .54, .44, -6], ['claude', .3, .4, -2], ['wechat', .27, .14, 2],
-  ].map(([app, x, y, turn], i) => [app, { x: w * x, y: h * y, ...size, turn, z: i + 1 }]));
-  host.style.opacity = 0;
-  render();
-  const token = run;
-  setTimeout(() => {
-    if (token !== run) return;
-    canvas.classList.remove('direct');
-    set(scenes.start.pose());
-  }, 1000);
-}
 void canvas.offsetWidth;
-if (current !== 'start' || reduced.matches) canvas.classList.remove('direct');
+canvas.classList.remove('direct');
 canvas.classList.add('ready');
 
 /* ---------- 使用人数 ---------- */

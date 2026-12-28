@@ -113,8 +113,28 @@ footer a { text-underline-offset: .2em; text-decoration-thickness: 1px; }
   background: rgb(255 255 255 / .92); color: var(--navy); font-size: 14px; cursor: pointer;
 }
 
+/* 首屏的短片：与演示舞台同侧，随这一屏滚走 */
+.film {
+  position: absolute; left: calc(var(--left) + (100vw - var(--left)) * .44); right: 34px; top: 40px; bottom: 40px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
+}
+.film video {
+  display: block; width: 100%; max-width: calc((100vh - 210px) * 16 / 9); height: auto; aspect-ratio: 16 / 9;
+  border-radius: 22px; background: #CBD3EB; cursor: pointer;
+  box-shadow: 0 30px 60px -18px rgb(19 41 75 / .7), 0 0 0 1px rgb(255 255 255 / .16);
+}
+.watch { display: flex; align-items: center; gap: 8px; padding: 6px 16px 6px 12px; border-radius: 12px; font-size: 15px; cursor: pointer; }
+.watch:hover { background: rgb(255 255 255 / .14); }
+.watch svg, .close svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.cinema { margin: auto; padding: 0; border: 0; background: none; max-width: none; max-height: none; overflow: visible; }
+.cinema::backdrop { background: rgb(19 41 75 / .92); }
+.cinema video { display: block; width: min(94vw, calc((100vh - 120px) * 16 / 9)); height: auto; aspect-ratio: 16 / 9; border-radius: 16px; background: #13294B; }
+.close { position: absolute; right: 0; bottom: calc(100% + 8px); display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; color: #FFF; cursor: pointer; }
+.close:hover { background: rgb(255 255 255 / .16); }
+
 /* 演示舞台：窗口是真的 DOM，坐标由 main.js 给出 */
-.stage { position: fixed; z-index: 1; left: calc(var(--left) + (100vw - var(--left)) * .41); right: 38px; top: 40px; bottom: 40px; pointer-events: none; }
+.stage { position: fixed; z-index: 1; left: calc(var(--left) + (100vw - var(--left)) * .41); right: 38px; top: 40px; bottom: 40px; pointer-events: none; transition: opacity .3s; }
+[data-screen=start] .stage { opacity: 0; visibility: hidden; }
 .canvas { position: absolute; left: 50%; top: 50%; transform-origin: 0 0; font-size: 14px; line-height: 1.6; color: var(--navy); visibility: hidden; }
 .canvas.ready { visibility: visible; }
 .canvas > * { position: absolute; left: 0; top: 0; }
@@ -190,6 +210,9 @@ footer a { text-underline-offset: .2em; text-decoration-thickness: 1px; }
   .button { padding: .65em 1.15em; border-radius: 13px; }
   ol { margin-top: 1em; font-size: 15px; line-height: 1.6; }
   .stage { left: calc(var(--left) + 12px); right: 18px; top: 45svh; bottom: 58px; }
+  .film { left: calc(var(--left) + 12px); right: 18px; top: 45svh; bottom: 58px; gap: 10px; }
+  .film video { border-radius: 14px; }
+  .watch { font-size: 14px; }
   footer { left: calc(var(--left) + 22px); right: 22px; bottom: 18px; gap: 0 14px; font-size: 12px; }
   .note { left: calc(var(--left) + 22px); right: 22px; bottom: 18px; font-size: 11.5px; line-height: 1.55; }
   .usage { left: calc(var(--left) + 22px); bottom: 58px; font-size: 14px; }
@@ -215,7 +238,8 @@ footer a { text-underline-offset: .2em; text-decoration-thickness: 1px; }
   #get .go span { display: none; }
   #get h2 { font-size: 30px; }
   ol { margin-top: .8em; }
-  .stage { top: 24px; bottom: 24px; }
+  .stage, .film { top: 24px; bottom: 24px; gap: 6px; }
+  .film video { max-width: calc((100vh - 100px) * 16 / 9); }
   footer, .usage, .note { display: none; }
 }
 

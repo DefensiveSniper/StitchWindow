@@ -88,6 +88,10 @@
       <p>微信、飞书、ChatGPT 不用再各占一个窗口。点一下侧栏图标，就在原地切换。</p>
       <p class="go"><a class="button" href="https://github.com/DefensiveSniper/StitchWindow/releases/latest/download/StitchWindow.dmg">下载 macOS 版</a><span>免费开源<br>macOS 13 及以上</span></p>
     </div>
+    <figure class="film">
+      <video muted loop playsinline preload="none" poster="film-first.jpg" src="film.mp4" width="1600" height="900" aria-label="37 秒宣传片：六个应用的窗口缝成一个，然后切换、拖入、拖出和统一大小"></video>
+      <button class="watch" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 9a4.5 4.5 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/></svg>放大播放，打开声音</button>
+    </figure>
     <p class="note">应用界面为示意，内容均为虚构。应用名称和图标归各自所有者。</p>
     <!-- data-source 填统计接口的 /stats 地址。留空时不请求，取不到数据时也不显示 -->
     <p class="usage" data-source="" hidden><span></span>约有 <b></b> 人在用</p>
@@ -121,5 +125,9 @@
   </section>
 </main>
 <button class="replay" type="button" hidden>再看一遍</button>
+<dialog class="cinema" aria-label="StitchWindow 宣传片">
+  <video controls playsinline preload="none" poster="film-first.jpg" width="1600" height="900"></video>
+  <button class="close" type="button" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+</dialog>
 </body>
 </html>
