@@ -10,6 +10,8 @@ final class WindowMouseMonitor {
     private var source: StageGrouper.DragSource?
     private var guide: DropGuide?
     private var confirmation: Task<Void, Never>?
+    /// 正在用产品自己的方式调整同台的几块，应用收不到这次拖动。
+    private var isResizing = false
 
     init(controller: StitchController) {
         self.controller = controller
@@ -30,7 +32,7 @@ final class WindowMouseMonitor {
                 let receiver = Int(event.getIntegerValueField(.mouseEventWindowUnderMousePointer))
                 let pid = pid_t(truncatingIfNeeded: event.getIntegerValueField(.eventTargetUnixProcessID))
                 let taken = MainActor.assumeIsolated {
-                    monitor.consumeZoom(type, event: event, pid: pid, receiver: receiver)
+                    monitor.consumeResize(type, event: event, receiver: receiver) || monitor.consumeZoom(type, event: event, pid: pid, receiver: receiver)
                 }
                 if taken { return nil }
                 DispatchQueue.main.async { [weak monitor] in
@@ -49,7 +51,32 @@ final class WindowMouseMonitor {
         if let tap { CFMachPortInvalidate(tap) }
         tap = nil
         titleClick = nil
+        if isResizing { controller?.endResize() }
+        isResizing = false
         reset()
+    }
+
+    /// 应用自己的边框只会改变它一个，同台时改由 StitchWindow 一起调整。
+    private func consumeResize(_ type: CGEventType, event: CGEvent, receiver: Int) -> Bool {
+        guard let controller else { return false }
+        switch type {
+        case .leftMouseDown:
+            // 上一次松手没有收到时先收尾。
+            if isResizing { controller.endResize() }
+            isResizing = !event.flags.contains(.maskControl) && controller.beginResize(at: event.location, receiver: receiver)
+            return isResizing
+        case .leftMouseDragged where isResizing: controller.resize(to: event.location)
+        case .leftMouseUp where isResizing:
+            isResizing = false
+            controller.resize(to: event.location)
+            controller.endResize()
+        case .tapDisabledByTimeout where isResizing, .tapDisabledByUserInput where isResizing:
+            isResizing = false
+            controller.endResize()
+            return false
+        default: return false
+        }
+        return true
     }
 
     private func consumeZoom(_ type: CGEventType, event: CGEvent, pid: pid_t, receiver: Int) -> Bool {
@@ -109,7 +136,7 @@ final class WindowMouseMonitor {
             guard pid != getpid(), receiver > 0, let host = controller.dropHost,
                   let process = NSRunningApplication(processIdentifier: pid),
                   process.bundleIdentifier == "com.apple.WindowManager" ||
-                    (process.activationPolicy == .regular && process.bundleURL != nil && receiver != controller.dropClientID),
+                    (process.activationPolicy == .regular && process.bundleURL != nil && !controller.dropClientIDs.contains(receiver)),
                   let item = StageGrouper.dragSource(receiver: receiver, process: process, point: point, host: host),
                   item.app.bundleIdentifier != nil else { return }
             source = item
@@ -124,7 +151,7 @@ final class WindowMouseMonitor {
             } else if let guide {
                 guide.update(point)
             } else if let rail = controller.dropRail,
-                      StageGrouper.canDrop(source, at: point, host: host, client: controller.dropClientID) {
+                      StageGrouper.canDrop(source, at: point, host: host, clients: controller.dropClientIDs) {
                 guide = DropGuide(controller: controller, host: host, rail: rail, id: source.app.bundleIdentifier, icon: source.app.icon ?? NSImage())
                 guide?.update(point)
             }
@@ -136,7 +163,7 @@ final class WindowMouseMonitor {
         let shown = guide
         guide = nil
         reset()
-        guard let target, StageGrouper.canDrop(source, at: point, host: host, client: controller.dropClientID) else {
+        guard let target, StageGrouper.canDrop(source, at: point, host: host, clients: controller.dropClientIDs) else {
             shown?.finish()
             return
         }

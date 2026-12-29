@@ -95,6 +95,10 @@ enum AX {
         if let current = AX.frame(element), current.origin != frame.origin {
             setPosition(frame.origin, of: element)
         }
+        // 变窄的同时变高时先改尺寸，窗口还在原来的位置，系统会按屏幕底边截短。到位后再补一次。
+        if let current = AX.frame(element), current.width < frame.width - 1 || current.height < frame.height - 1 {
+            setSize(frame.size, of: element)
+        }
     }
 
     static func setBool(_ flag: Bool, _ attribute: String, of element: AXUIElement) {

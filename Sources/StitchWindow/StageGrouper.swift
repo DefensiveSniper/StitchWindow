@@ -79,6 +79,30 @@ enum StageGrouper {
         return Presentation(client: client?.id, host: onStage(host, in: list))
     }
 
+    /// 同台的几块中排在最下面的一个，底板放在它后面。缩略图不在内容区里，不算。
+    static func lowest(of ids: Set<Int>, in area: CGRect) -> Int? {
+        windows().last { ids.contains($0.id) && area.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }?.id
+    }
+
+    /// 这些窗口里当前显示在屏幕上的，以及各自的位置。只按编号查询，可以频繁调用。
+    static func onScreen(_ ids: Set<Int>) -> [Int: CGRect] {
+        var numbers = ids.map { UnsafeRawPointer(bitPattern: UInt($0)) }
+        guard !numbers.isEmpty, let list = CFArrayCreate(nil, &numbers, numbers.count, nil),
+              let rows = CGWindowListCreateDescriptionFromArray(list) as? [[String: Any]] else { return [:] }
+        return rows.reduce(into: [:]) { result, row in
+            guard row[kCGWindowIsOnscreen as String] as? Bool == true, let id = row[kCGWindowNumber as String] as? Int,
+                  let bounds = row[kCGWindowBounds as String] as? NSDictionary else { return }
+            result[id] = CGRect(dictionaryRepresentation: bounds)
+        }
+    }
+
+    /// 是否有其他应用的窗口夹在同台的几块之间。
+    static func isCovered(_ ids: Set<Int>, by others: Set<pid_t>, in area: CGRect) -> Bool {
+        let list = windows()
+        guard let last = list.lastIndex(where: { ids.contains($0.id) }) else { return false }
+        return list[..<last].contains { !ids.contains($0.id) && !others.contains($0.pid) && $0.frame.intersects(area) }
+    }
+
     /// 底板在台前时按原尺寸核对同台成员。切到别组时保留最近确认过的记录。
     static func members(with host: NSPanel, candidates: [AppSnapshot]) -> [pid_t: Int]? {
         let list = windows()
@@ -133,7 +157,7 @@ enum StageGrouper {
     }
 
     /// 只接受落在当前页面上的拖放。排除被拖窗口及系统覆盖层，保留其他窗口的遮挡。
-    static func canDrop(_ source: DragSource, at point: CGPoint, host: NSPanel, client: Int?) -> Bool {
+    static func canDrop(_ source: DragSource, at point: CGPoint, host: NSPanel, clients: Set<Int>) -> Bool {
         let list = windows()
         guard onStage(host, in: list), !source.app.isTerminated else { return false }
         let overlay: Int?
@@ -151,7 +175,7 @@ enum StageGrouper {
         guard let top = list.first(where: {
             $0.id != source.id && $0.id != overlay && $0.frame.contains(point)
         }) else { return false }
-        return top.id == host.windowNumber || top.id == client
+        return top.id == host.windowNumber || clients.contains(top.id)
     }
 
     /// 鼠标松开时系统可能还在收起缩略图，等目标窗口与底板同时显示后再保存。

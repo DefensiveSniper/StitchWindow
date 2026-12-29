@@ -7,27 +7,33 @@ final class HostPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     /// 右键不经过视图的延迟排序，底板会先跑到应用窗口上方，需要立刻排回去。
     var onRightMouseDown: (() -> Void)?
-    /// 底板当前是否垫在应用窗口下面。欢迎页是独立窗口，不需要压低。
+    /// 底板当前是否垫在应用窗口下面。欢迎页是独立窗口，不需要排序。
     var isBacking: () -> Bool = { false }
-    /// 松开新增或设置按钮后，把底板排回应用窗口正下方。
-    var onButtonReleased: (() -> Void)?
-    private var isPressingButton = false
+    /// 按下和松开侧栏或缝时，把底板排回应用窗口正下方。
+    var onPress: (() -> Void)?
+    private var isPressing = false
+    /// 该位置是不是同台的缝。
+    var isSeam: (NSPoint) -> Bool = { _ in false }
 
     override func sendEvent(_ event: NSEvent) {
         if event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) {
             NSApp.preventWindowOrdering()
             onRightMouseDown?()
-        } else if event.type == .leftMouseDown, contentView?.hitTest(event.locationInWindow) is AppCell {
-            // 松开鼠标时系统可能先把底板提到最前，按下时就让它留在普通窗口下方。
-            level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
-        } else if event.type == .leftMouseDown, isBacking(), contentView?.hitTest(event.locationInWindow) is RailCell {
-            level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
-            isPressingButton = true
-        } else if event.type == .leftMouseUp, isPressingButton {
-            isPressingButton = false
-            onButtonReleased?()
+        } else if event.type == .leftMouseDown, isBacking(),
+                  contentView?.hitTest(event.locationInWindow) is RailCell || isSeam(event.locationInWindow) {
+            isPressing = true
+            settle()
+        } else if event.type == .leftMouseUp, isPressing {
+            isPressing = false
+            settle()
         }
         super.sendEvent(event)
+    }
+
+    /// 系统会在按下或松开后把底板提到最前，前后各排一次。不能降低窗口层级，否则台前调度的缩略图会浮到侧栏上面。
+    private func settle() {
+        onPress?()
+        DispatchQueue.main.async { [weak self] in self?.onPress?() }
     }
 
     /// 拼接时允许随应用移出屏幕，不让系统把底板拉回来。
@@ -72,7 +78,9 @@ final class HostPanelController {
         panel.contentView = plate
         panel.onRightMouseDown = { [weak controller] in controller?.reorderNow() }
         panel.isBacking = { [weak controller] in controller?.mode == .stitched }
-        panel.onButtonReleased = { [weak controller] in controller?.reorderNow() }
+        panel.onPress = { [weak controller] in controller?.reorderNow() }
+        panel.isSeam = { [weak plate] in plate?.seam(at: $0) != nil }
+        plate.onSeamHover = { [weak self] in self?.updateOpening() }
         rail.onHoverChange = { [weak self] in self?.updateOpening() }
         plate.addSubview(rail)
         plate.addSubview(welcome)
@@ -84,6 +92,7 @@ final class HostPanelController {
         plate.palette = palette
         rail.reload(palette: palette)
         welcome.reload(palette: palette)
+        syncSeams()
         layout()
     }
 
@@ -139,9 +148,20 @@ final class HostPanelController {
     /// 按下侧栏时，系统会先把底板提到应用窗口前面，下一帧才能排回去。
     /// 指针在侧栏上时，先把被应用盖住的部分挖空，这一帧就看不出来。
     private func updateOpening() {
-        let isNeeded = rail.isHovering && controller.mode == .stitched
-        plate.opening = isNeeded ? welcome.frame.insetBy(dx: 2, dy: 2) : nil
+        let isNeeded = (rail.isHovering || plate.hoveredSeam != nil) && !controller.isResizing && controller.mode == .stitched
+        let covered = controller.isFocusing ? localPanes : [welcome.frame]
+        plate.openings = isNeeded ? covered.map { $0.insetBy(dx: 2, dy: 2) } : []
     }
+
+    /// 底板内的坐标只取决于排列，与底板在屏幕上的位置无关。
+    private func local(_ rect: CGRect) -> CGRect {
+        guard let area = controller.clientFrame else { return rect }
+        return rect.offsetBy(dx: Metrics.railWidth - area.minX, dy: Metrics.margin - area.minY)
+    }
+
+    private func syncSeams() { plate.seams = controller.focusSeams.mapValues(local) }
+
+    private var localPanes: [CGRect] { controller.paneFrames.values.map(local) }
 
     /// 坐标从主屏左上角起算。平移时直接更新底板，调整大小时交给 AppKit 重新布局。
     func apply(mode: HostMode, frame: CGRect?, dragging: Bool) {
@@ -159,6 +179,7 @@ final class HostPanelController {
             serverOrigin = nil
             growth?.hostChanged(to: panel.isVisible ? panel.frame : nil)
             rail.nameTag.hostChanged(to: panel.isVisible ? panel.frame : nil)
+            syncSeams()
             updateOpening()
         }
         switch mode {
@@ -180,7 +201,6 @@ final class HostPanelController {
                 }
             }
         case .standalone:
-            panel.level = .normal
             let size = NSSize(
                 width: Metrics.railWidth + Metrics.standaloneContentSize.width,
                 height: Metrics.standaloneContentSize.height
@@ -207,8 +227,6 @@ final class HostPanelController {
     func order(below windowNumber: Int) {
         // 应用可能在另一个桌面空间：先移出再排序，底板才会出现在当前空间。
         if panel.isVisible, !panel.isOnActiveSpace { panel.orderOut(nil) }
-        // 按住图标时仍有上一窗口的排序回调，等松开并确认可见窗口后再恢复层级。
-        if panel.level != .normal, NSEvent.pressedMouseButtons & 1 == 0 { panel.level = .normal }
         panel.order(.below, relativeTo: windowNumber)
     }
 
@@ -239,19 +257,79 @@ final class BackplateView: PlateView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     /// 挖空的区域，透过它能看到后面的窗口。
-    var opening: NSRect? { didSet { if opening != oldValue { updateMask() } } }
+    var openings: [NSRect] = [] { didSet { if openings != oldValue { updateMask() } } }
+
+    // MARK: - 同台的缝
+
+    var seams: [FocusLayout.Seam: CGRect] = [:] {
+        didSet {
+            guard seams != oldValue else { return }
+            if let hoveredSeam, seams[hoveredSeam] == nil { self.hoveredSeam = nil }
+            needsDisplay = true
+        }
+    }
+    private(set) var hoveredSeam: FocusLayout.Seam? {
+        didSet {
+            guard hoveredSeam != oldValue else { return }
+            needsDisplay = true
+            onSeamHover?()
+        }
+    }
+    var onSeamHover: (() -> Void)?
+    private var hoverArea: NSTrackingArea?
+
+    func seam(at point: NSPoint) -> FocusLayout.Seam? {
+        let point = convert(point, from: nil)
+        return seams.first { $0.value.contains(point) }?.key
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard !seams.isEmpty else { return }
+        hoveredSeam = seam(at: event.locationInWindow)
+        guard let hoveredSeam else { return NSCursor.arrow.set() }
+        (hoveredSeam == .split ? NSCursor.resizeLeftRight : .resizeUpDown).set()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard hoveredSeam != nil else { return }
+        hoveredSeam = nil
+        NSCursor.arrow.set()
+    }
+
+    private func drawSeams() {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        context.setLineCap(.round)
+        for (seam, rect) in seams {
+            let isHovered = seam == hoveredSeam
+            context.addPath(SeamShape.stitches(in: rect, isVertical: seam == .split, reach: isHovered ? 4.5 : 3.6, isFlipped: true))
+            context.setLineWidth(isHovered ? 3 : 2.2)
+            context.setStrokeColor(palette.seam.withAlphaComponent(isHovered ? 1 : 0.75).cgColor)
+            context.strokePath()
+        }
+    }
+
 
     private func updateMask() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        layer?.mask = opening.map { rect in
+        if openings.isEmpty {
+            layer?.mask = nil
+        } else {
             let path = CGMutablePath()
             path.addRect(bounds)
-            path.addRoundedRect(in: rect, cornerWidth: 14, cornerHeight: 14)
+            for rect in openings { path.addRoundedRect(in: rect, cornerWidth: min(14, rect.width / 2), cornerHeight: min(14, rect.height / 2)) }
             let mask = CAShapeLayer()
             mask.path = path
             mask.fillRule = .evenOdd
-            return mask
+            layer?.mask = mask
         }
         CATransaction.commit()
     }
@@ -260,10 +338,13 @@ final class BackplateView: PlateView {
         let path = NSBezierPath(roundedRect: bounds, xRadius: Metrics.hostRadius, yRadius: Metrics.hostRadius)
         palette.backdrop.setFill()
         path.fill()
+        drawSeams()
     }
 
     override func mouseDown(with event: NSEvent) {
         super.mouseDown(with: event)
+        // 缝的拖动由鼠标监听接管，走到这里说明监听没有生效，不能当成移动窗口。
+        if seam(at: event.locationInWindow) != nil { return }
         // 以按下事件的抓取点为准，主线程忙时指针可能已经移开。
         grabOffset = event.locationInWindow
         controller.beginHostDrag()
@@ -271,7 +352,7 @@ final class BackplateView: PlateView {
 
     override func mouseDragged(with event: NSEvent) {
         guard let window, let grabOffset else { return }
-        opening = nil
+        openings = []
         let mouse = NSEvent.mouseLocation
         let origin = NSPoint(x: mouse.x - grabOffset.x, y: mouse.y - grabOffset.y)
         if controller.mode == .stitched {
