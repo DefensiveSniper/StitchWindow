@@ -78,6 +78,18 @@ final class StitchController {
     /// 调度中心可能把隐藏成员分别拆出原组。保留其身份，等选中时再核实归属。
     private var unconfirmedWindows: Set<Int> = []
     private(set) var stageEnabled = false
+    /// 最近一次看到的是底板和应用同时在台前。中间经过调度中心或切到组外后就不再成立。
+    private var wasTogether = false
+    private var closeTimer: Timer?
+    /// 当前窗口显示过的编号。显示过又消失才算关闭。
+    private var shownWindow: Int?
+    private var missingCount = 0
+    /// 当前应用最近一次在前台的时间。
+    private var activeFrontTime: TimeInterval = 0
+    /// 正在把整组收进缩略图，期间不调整底板的层级。
+    private var isPuttingAway = false
+    /// 用户最小化的应用。底板随它一起收起，并保留分组记录，等它回来再合到一起。
+    private var minimizedPID: pid_t?
     private var groupExisting = false
     private var stageTask: Task<Void, Never>?
     private var removingID: String?
@@ -175,6 +187,7 @@ final class StitchController {
         grouped.removeAll()
         scanTimer?.invalidate()
         visibilityTimer?.invalidate()
+        closeTimer?.invalidate()
         observers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
         observers.removeAll()
         if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
@@ -299,7 +312,7 @@ final class StitchController {
     /// 应用自行显示、最小化或进入全屏后，让底板状态与之一致。
     private func reconcileActive() {
         // 拖动时避免在主线程等待目标应用响应可见性查询。
-        guard !isGrouping, !isDraggingWindow else { return }
+        guard !isGrouping, !isPuttingAway, !isDraggingWindow else { return }
         updateStageMode()
         if groupExisting, !isSwitching, let activeID, let current = snapshots[activeID],
            current.window != nil, NSWorkspace.shared.frontmostApplication?.processIdentifier == current.pid {
@@ -322,6 +335,82 @@ final class StitchController {
     private func scheduleWindowScan() {
         // 复用周期扫描，避免多条激活通知分别启动轮询。
         scanTimer?.fireDate = Date(timeIntervalSinceNow: 0.3)
+    }
+
+    // MARK: - 关闭当前窗口
+
+    /// 关闭窗口没有统一的通知，有的应用只是把窗口藏起来。直接看窗口还在不在屏幕上。
+    private func watchActiveWindow(_ enabled: Bool) {
+        closeTimer?.invalidate()
+        closeTimer = nil
+        shownWindow = nil
+        missingCount = 0
+        guard enabled else { return }
+        let timer = Timer(timeInterval: 0.08, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkActiveWindow() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        closeTimer = timer
+    }
+
+    private func checkActiveWindow() {
+        guard mode == .stitched, !isSwitching, !isGrouping, !isPuttingAway, let activeID, followedID == activeID,
+              let snapshot = snapshots[activeID], let number = snapshot.window?.number, let host = delegate?.stitchPanel else { return }
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier == snapshot.pid { activeFrontTime = CACurrentMediaTime() }
+        let visible = StageGrouper.onScreen([number, host.windowNumber])
+        // 切到其他桌面空间、收进缩略图或打开调度中心时，底板也会消失或缩小，都不是关闭。
+        guard let place = visible[host.windowNumber], place.isClose(to: Screens.toAX(host.frame), within: 4) else {
+            missingCount = 0
+            return
+        }
+        if visible[number] != nil {
+            shownWindow = number
+            missingCount = 0
+        } else if shownWindow == number {
+            missingCount += 1
+            if missingCount == 2 { _ = closeActiveWindow() }
+        }
+    }
+
+    /// 应用的关闭按钮代表整个窗口：StitchWindow 留在原地，换成侧栏里的下一个应用。
+    /// 不是用户在这里关闭的返回否，按原来的方式收起底板。
+    private func closeActiveWindow() -> Bool {
+        guard mode == .stitched, let id = activeID, let old = snapshots[id], let window = old.window, let number = window.number,
+              shownWindow == number, CACurrentMediaTime() - activeFrontTime < 0.8,
+              NSRunningApplication(processIdentifier: old.pid)?.isHidden != true,
+              StageGrouper.onScreen([number])[number] == nil else { return false }
+        shownWindow = nil
+        scanQueue.async { [weak self] in
+            let isElsewhere = AX.bool(window.ref.element, kAXMinimizedAttribute) || AX.bool(window.ref.element, "AXFullScreen")
+            let other = AppScanner.snapshots(of: [AppScanner.Target(bundleID: id, pid: old.pid, current: nil)]).first?.window
+            DispatchQueue.main.async {
+                guard let self, self.activeID == id, self.mode == .stitched, !self.isSwitching, !self.isGrouping else { return }
+                // 同一应用还有别的窗口时继续用它，由扫描接管。
+                guard !isElsewhere, other == nil || other?.number == number || other?.isMinimized == true else { return self.scan() }
+                self.showNext(after: id)
+            }
+        }
+        return true
+    }
+
+    private func showNext(after id: String) {
+        if let old = snapshots[id] {
+            snapshots[id] = AppSnapshot(bundleID: id, pid: old.pid, window: nil)
+            grouped.removeValue(forKey: old.pid)
+        }
+        stopFollowing()
+        activeID = nil
+        // 从它的下一个开始找，到底后从头继续，跳过没有打开窗口的。
+        let start = (apps.firstIndex { $0.id == id } ?? -1) + 1
+        if let next = (apps[start...] + apps[..<start]).first(where: { $0.id != id && canShow($0) }) {
+            activate(next.id)
+        } else {
+            clientFrame = nil
+            // 前台停在没有窗口的应用上时，台前调度会把欢迎页也收走。
+            NSApp.activate(ignoringOtherApps: true)
+            setMode(.standalone)
+        }
+        delegate?.stitchDidChange()
     }
 
     // MARK: - 切换
@@ -534,6 +623,7 @@ final class StitchController {
 
     private func attachHost(to window: AppWindow, frame: CGRect) {
         clientFrame = frame
+        minimizedPID = nil
         setMode(.stitched)
         followedID = activeID
         knownSize = frame.size
@@ -554,7 +644,7 @@ final class StitchController {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
             self.visibilityChecks -= 1
-            guard !self.isGrouping, !self.isSwitching, self.activeID == id,
+            guard !self.isGrouping, !self.isSwitching, !self.isPuttingAway, self.activeID == id,
                   let snapshot = self.snapshots[id], let window = snapshot.window else { return }
             // 移动过程中两个接口读到的位置不同步，等停下来再判断。
             if self.isDraggingWindow || ProcessInfo.processInfo.systemUptime - self.lastMove < 0.5 {
@@ -564,6 +654,7 @@ final class StitchController {
             guard let frame = AX.frame(window.ref.element), let host = self.delegate?.stitchPanel else { return }
             let shown = StageGrouper.presentation(pid: snapshot.pid, frame: frame, host: host)
             let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            if self.minimizeIfNeeded(snapshot, shown: shown, host: host, front: front) { return }
             if self.restoreStageIfNeeded(snapshot, shown: shown, host: host, front: front) { return }
             if let number = shown.client {
                 if self.mode != .stitched || self.followedID != id { self.attachHost(to: window, frame: frame) }
@@ -652,6 +743,7 @@ final class StitchController {
             mode = next
             if next != .hidden { delegate?.stitchSetGrouped(stageEnabled) }
             updateMouseMonitor()
+            watchActiveWindow(next == .stitched)
         }
         applyHost()
     }
@@ -680,7 +772,7 @@ final class StitchController {
 
     /// 菜单弹出期间主线程只处理菜单事件，因此必须同步排好。
     func reorderNow() {
-        guard mode == .stitched, let activeID, let pid = snapshots[activeID]?.pid, let clientFrame,
+        guard !isPuttingAway, mode == .stitched, let activeID, let pid = snapshots[activeID]?.pid, let clientFrame,
               let host = delegate?.stitchPanel,
               let number = StageGrouper.presentation(pid: pid, frame: clientFrame, host: host).client else {
             return
@@ -752,7 +844,7 @@ final class StitchController {
         for item in snapshots.values {
             // 选中底板时应用可能还在缩略图中，保留已确认的窗口编号供恢复时核对。
             guard let number = grouped[item.pid], visible == nil || hiddenByUs[item.pid] != nil
-                    || (mode == .stitched && item.bundleID == activeID) else { continue }
+                    || (mode == .stitched && item.bundleID == activeID) || item.pid == minimizedPID else { continue }
             let current = item.window.flatMap { AX.windowID($0.ref.element) }
             guard (current ?? hiddenByUs[item.pid]?.window?.number) == number else { continue }
             next[item.pid] = number
@@ -760,6 +852,58 @@ final class StitchController {
         grouped = next
         unconfirmedWindows.formIntersection(next.values)
         if let visible { unconfirmedWindows.subtract(visible.values) }
+        return true
+    }
+
+    /// 指针是否在当前应用的最小化按钮上。底板没有自己的红绿灯，由应用的按钮代表整个窗口。
+    func isMinimizeButton(at point: CGPoint, receiver: Int) -> Bool {
+        guard stageEnabled, mode == .stitched, !isSwitching, !isGrouping, !isDraggingHost, !isPuttingAway,
+              let activeID, let snapshot = snapshots[activeID], let window = snapshot.window, window.number == receiver,
+              grouped[snapshot.pid] == receiver, let frame = clientFrame,
+              // 先按位置排除，避免每次点击都查询应用。
+              CGRect(x: frame.minX, y: frame.minY, width: 110, height: 60).contains(point),
+              let button = window.minimizeButton?.element, let bounds = AX.frame(button) else { return false }
+        return bounds.insetBy(dx: -2, dy: -2).contains(point)
+    }
+
+    /// 把底板和应用作为一组收进左侧缩略图，和系统收起一个分组完全一样。
+    ///
+    /// 直接最小化只会带走应用自己，这里改用台前调度的「显示桌面」。
+    func putAway() {
+        guard stageEnabled, mode == .stitched, !isPuttingAway, let activeID, let snapshot = snapshots[activeID] else { return }
+        rememberCurrentSize()
+        isPuttingAway = true
+        wasTogether = false
+        Task { @MainActor in
+            // 应用若仍是前台，之后在 Dock 里点它不会有任何反应。先由底板接过前台。
+            NSApp.activate(ignoringOtherApps: true)
+            for _ in 0..<12 where !NSApp.isActive { try? await Task.sleep(nanoseconds: 16_000_000) }
+            let isDone = StageGrouper.showDesktop()
+            // 等系统收好再恢复层级检查，否则底板会被单独留在台前。
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            isPuttingAway = false
+            // 系统不支持时退回应用自己的最小化，底板随后跟着收起。
+            if !isDone, let window = snapshot.window?.ref { AX.setBool(true, kAXMinimizedAttribute, of: window.element) }
+        }
+    }
+
+    /// 台前调度下最小化没有任何通知，`AXMinimized` 也读不到，只能看到应用独自进了缩略图、底板留在台前。
+    /// 从调度中心返回时也是这个样子，但那之前两者会先一起离开台前。
+    private func minimizeIfNeeded(_ snapshot: AppSnapshot, shown: StageGrouper.Presentation,
+                                  host: NSPanel, front: pid_t?) -> Bool {
+        guard stageEnabled, mode == .stitched else {
+            wasTogether = false
+            return false
+        }
+        guard shown.host, shown.client == nil else {
+            wasTogether = shown.host
+            return false
+        }
+        guard wasTogether, front == getpid(),
+              shown.isSplit(clientPID: snapshot.pid, hostID: host.windowNumber, front: front, grouped: grouped) else { return false }
+        wasTogether = false
+        minimizedPID = snapshot.pid
+        hideHost()
         return true
     }
 
@@ -1025,9 +1169,20 @@ final class StitchController {
             hideHost()
         case .lost:
             guard pendingWindow == nil else { return }
-            // 窗口已关闭。重新扫描会判断是换了窗口还是整个关闭。
+            confirmClosed(attempts: 4)
+        }
+    }
+
+    /// 窗口已关闭，但淡出动画期间还在屏幕上，等它消失再决定。
+    private func confirmClosed(attempts: Int) {
+        guard mode == .stitched, let activeID, followedID == activeID, !closeActiveWindow() else { return }
+        guard attempts > 0, let number = snapshots[activeID]?.window?.number, StageGrouper.onScreen([number])[number] != nil else {
+            // 重新扫描会判断是换了窗口还是整个关闭。
             hideHost()
-            scan()
+            return scan()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            if self?.activeID == activeID { self?.confirmClosed(attempts: attempts - 1) }
         }
     }
 

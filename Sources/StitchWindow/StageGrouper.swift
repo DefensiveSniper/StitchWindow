@@ -95,6 +95,24 @@ enum StageGrouper {
         return result
     }
 
+    /// 这些窗口里当前显示在屏幕上的，以及各自的位置。只按编号查询，可以频繁调用。
+    static func onScreen(_ ids: Set<Int>) -> [Int: CGRect] {
+        var numbers = ids.map { UnsafeRawPointer(bitPattern: UInt($0)) }
+        guard !numbers.isEmpty, let list = CFArrayCreate(nil, &numbers, numbers.count, nil),
+              let rows = CGWindowListCreateDescriptionFromArray(list) as? [[String: Any]] else { return [:] }
+        return rows.reduce(into: [:]) { result, row in
+            guard row[kCGWindowIsOnscreen as String] as? Bool == true, let id = row[kCGWindowNumber as String] as? Int,
+                  let bounds = row[kCGWindowBounds as String] as? NSDictionary else { return }
+            result[id] = CGRect(dictionaryRepresentation: bounds)
+        }
+    }
+
+    /// 把台前的整组收进缩略图，露出桌面。
+    static func showDesktop() -> Bool {
+        guard let manager = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.WindowManager").first else { return false }
+        return AXUIElementPerformAction(AX.application(manager.processIdentifier), "AXShowDesktop" as CFString) == .success
+    }
+
     /// 缩略图之间的间隙及靠屏幕边缘的留白也属于移出区域。
     static func stripAreas() -> [CGRect] {
         guard enabled, let strip = Strip() else { return [] }

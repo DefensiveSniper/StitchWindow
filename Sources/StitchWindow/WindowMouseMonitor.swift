@@ -10,6 +10,8 @@ final class WindowMouseMonitor {
     private var source: StageGrouper.DragSource?
     private var guide: DropGuide?
     private var confirmation: Task<Void, Never>?
+    /// 按在当前应用的最小化按钮上，应用收不到这次点击。
+    private var isMinimizing = false
 
     init(controller: StitchController) {
         self.controller = controller
@@ -30,7 +32,7 @@ final class WindowMouseMonitor {
                 let receiver = Int(event.getIntegerValueField(.mouseEventWindowUnderMousePointer))
                 let pid = pid_t(truncatingIfNeeded: event.getIntegerValueField(.eventTargetUnixProcessID))
                 let taken = MainActor.assumeIsolated {
-                    monitor.consumeZoom(type, event: event, pid: pid, receiver: receiver)
+                    monitor.consumeMinimize(type, event: event, receiver: receiver) || monitor.consumeZoom(type, event: event, pid: pid, receiver: receiver)
                 }
                 if taken { return nil }
                 DispatchQueue.main.async { [weak monitor] in
@@ -49,7 +51,27 @@ final class WindowMouseMonitor {
         if let tap { CFMachPortInvalidate(tap) }
         tap = nil
         titleClick = nil
+        isMinimizing = false
         reset()
+    }
+
+    /// 应用自己最小化时会离开分组，改为把 StitchWindow 和它一起收进缩略图。
+    private func consumeMinimize(_ type: CGEventType, event: CGEvent, receiver: Int) -> Bool {
+        guard let controller else { return false }
+        if type == .leftMouseDown {
+            isMinimizing = event.flags.intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl]).isEmpty
+                && controller.isMinimizeButton(at: event.location, receiver: receiver)
+            return isMinimizing
+        }
+        guard isMinimizing, type == .leftMouseDragged || type == .leftMouseUp else { return false }
+        if type == .leftMouseUp {
+            isMinimizing = false
+            // 和系统按钮一样，移出按钮再松手就不执行。
+            if controller.isMinimizeButton(at: event.location, receiver: receiver) {
+                DispatchQueue.main.async { [weak controller] in controller?.putAway() }
+            }
+        }
+        return true
     }
 
     private func consumeZoom(_ type: CGEventType, event: CGEvent, pid: pid_t, receiver: Int) -> Bool {
