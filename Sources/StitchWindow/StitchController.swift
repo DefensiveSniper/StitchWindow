@@ -51,7 +51,7 @@ final class StitchController {
     /// 保留隐藏前的快照，后续扫描可能已无法枚举原窗口。
     private var hiddenByUs: [pid_t: AppSnapshot] = [:]
     /// 当前应用窗口的实际位置。
-    private var clientFrame: CGRect?
+    private(set) var clientFrame: CGRect?
     /// 切换时沿用的窗口左上角。
     private var sharedOrigin: CGPoint?
     /// 由本应用设定或首次读到的窗口大小。与它不同的大小才是用户调整的，需要记住。
@@ -63,7 +63,7 @@ final class StitchController {
     private var hostDrag: (window: AXRef, positions: LatestFrame<CGPoint>)?
     private var isDraggingHost: Bool { hostDrag != nil }
     private var isDraggingWindow: Bool {
-        isDraggingHost || (mode == .stitched && followedID != nil && NSEvent.pressedMouseButtons & 1 != 0)
+        isDraggingHost || isResizing || stray != nil || (mode == .stitched && followedID != nil && NSEvent.pressedMouseButtons & 1 != 0)
     }
     private var lastMove: TimeInterval = 0
     private var visibilityChecks = 0
@@ -106,6 +106,33 @@ final class StitchController {
     private var inputMonitor: Any?
     private lazy var mouseMonitor = WindowMouseMonitor(controller: self)
     private var restoreFrame: CGRect?
+
+    /// 几个应用正同时显示。
+    private(set) var isFocusing = false
+    /// 同台时整个内容区的位置。
+    private var focusArea: CGRect?
+    /// 实际摆放时发现的最小尺寸。
+    private var minimums: [String: CGSize] = [:]
+    /// 开始跟随时当前这块与内容区的位置，移动时据此推算内容区。
+    private var focusAnchor: (frame: CGRect, area: CGRect)?
+    /// 用户正在拖动或改变当前这块的大小。
+    private var isAdjustingPane = false
+    /// 应用自己改大小时，按下那一刻的排列和位置。
+    private var paneResize: (layout: FocusLayout, area: CGRect)?
+    /// 按下时的状态。
+    private var resizing: (grip: FocusLayout.Grip, layout: FocusLayout, area: CGRect, start: CGPoint)?
+    private var resizePoint = CGPoint.zero
+    private var watchTimer: Timer?
+    /// 没有按着鼠标时各块的实际大小，用来发现用户直接改了哪一块。
+    private var paneSizes: [String: CGSize] = [:]
+    private var stray: (id: String, layout: FocusLayout, area: CGRect)?
+    /// 前台最近一次属于同台某一块的时间。
+    private var paneFrontTime: TimeInterval = 0
+    /// 已经在台上显示过的窗口。显示过又消失才算关闭，排除还没展开的。
+    private var shownPanes: [String: Int] = [:]
+    private var missingPanes: [String: Int] = [:]
+    private var lastPlaced: String?
+    private let mover = PaneMover()
 
     init(file: PreferencesFile) {
         self.file = file
@@ -248,7 +275,9 @@ final class StitchController {
         didInitialScan = true
 
         if let requestedID, snapshots[requestedID] == nil { self.requestedID = nil }
-        if let activeID, snapshots[activeID] == nil {
+        if let activeID, snapshots[activeID] == nil, isFocusing, !isSwitching {
+            paneLeft(activeID)
+        } else if let activeID, snapshots[activeID] == nil {
             // 后台应用退出时保留用户当前的前台，避免自动切回其他已加入的应用。
             if NSApp.isActive, !isSwitching {
                 activateFallback()
@@ -283,7 +312,7 @@ final class StitchController {
         stopFollowing()
         // 移除当前项期间，用户新选的应用优先于侧栏第一项。
         if removingID != nil, deferredActivation != nil { return }
-        if let next = apps.first(where: canShow) {
+        if let next = nextApp {
             activate(next.id)
         } else {
             setMode(.standalone)
@@ -313,7 +342,8 @@ final class StitchController {
               NSRunningApplication(processIdentifier: snapshot.pid)?.isHidden == false,
               !AX.bool(window.ref.element, kAXMinimizedAttribute),
               !AX.bool(window.ref.element, "AXFullScreen") else {
-            if mode == .stitched { hideHost() }
+            if isFocusing, snapshot.window.map({ !AX.bool($0.ref.element, "AXFullScreen") }) ?? true { paneLeft(activeID) }
+            else if mode == .stitched { hideHost() }
             return
         }
         if visibilityChecks == 0 { checkVisibility(delays: [0]) }
@@ -330,6 +360,7 @@ final class StitchController {
         if case .opening(let id, let deadline, _) = pending, snapshots[id]?.window == nil {
             if Date() < deadline { return scheduleWindowScan() }
             pendingWindow = nil
+            if isFocusing { paneLeft(id) }
             delegate?.stitchShowNotice("没有等到窗口，请确认应用已打开一个窗口")
             reconcileActive()
             return
@@ -354,6 +385,7 @@ final class StitchController {
             deferredActivation = id
             return
         }
+        replacePane(with: id)
         switchTo(id, allowGrouping: true)
     }
 
@@ -380,7 +412,7 @@ final class StitchController {
         if allowGrouping, snapshot.window != nil, !needsRejoin, joinStageIfNeeded(target: id) { return }
         requestedID = id
         let source = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let target = sharedFrame(for: window)
+        let target = sharedFrame(for: window, id: id)
         let ref = window.ref
         // 隐藏时先摆好窗口，跨进程操作结束后再确认用户仍停留在本次切换。
         actionQueue.async { [weak self] in
@@ -483,6 +515,7 @@ final class StitchController {
         if stageEnabled, !requested, grouped[front.processIdentifier] == nil { return }
         requestedID = nil
         rememberCurrentSize()
+        replacePane(with: id)
         activeID = id
         hiddenByUs.removeValue(forKey: front.processIdentifier)
         if !stageEnabled { hide(apps.filter { $0.id != id }.compactMap(\.pid)) }
@@ -490,18 +523,23 @@ final class StitchController {
         delegate?.stitchDidChange()
     }
 
-    private func sharedFrame(for window: AppWindow) -> CGRect {
-        fitted(CGRect(
+    private func sharedFrame(for window: AppWindow, id: String?) -> CGRect {
+        if isFocusing, let id, let frame = paneFrames[id] { return frame }
+        return fitted(CGRect(
             origin: sharedOrigin ?? window.frame.origin,
             size: preferences.sharedWindowSize ?? window.frame.size
         ))
     }
 
     private func alignWindow(_ window: AppWindow, preparedFor app: NSRunningApplication? = nil) {
-        let target = sharedFrame(for: window)
-        if preferences.sharedWindowSize == nil { preferences.sharedWindowSize = target.size }
-        sharedOrigin = target.origin
-        clientFrame = target
+        let target = sharedFrame(for: window, id: activeID)
+        if isFocusing {
+            clientFrame = focusArea
+        } else {
+            if preferences.sharedWindowSize == nil { preferences.sharedWindowSize = target.size }
+            sharedOrigin = target.origin
+            clientFrame = target
+        }
         lastMove = 0
         stopFollowing()
         if mode == .stitched { applyHost() }
@@ -513,6 +551,7 @@ final class StitchController {
                 AX.setFrame(target, of: window.ref.element)
             }
         }
+        if isFocusing { arrangePanes() }
         orderHost()
     }
 
@@ -520,7 +559,8 @@ final class StitchController {
     private func hide(_ pids: [pid_t]) {
         for pid in pids {
             guard let app = NSRunningApplication(processIdentifier: pid), !app.isHidden,
-                  let id = app.bundleIdentifier, let snapshot = snapshots[id], snapshot.pid == pid else { continue }
+                  let id = app.bundleIdentifier, let snapshot = snapshots[id], snapshot.pid == pid,
+                  !isFocusing || !paneIDs.contains(id) else { continue }
             // hide() 的返回值不可靠，隐藏成功时也可能是 false，因此先登记，保证退出时能恢复。
             hiddenByUs[pid] = snapshot
             app.hide()
@@ -533,10 +573,14 @@ final class StitchController {
     }
 
     private func attachHost(to window: AppWindow, frame: CGRect) {
-        clientFrame = frame
+        let area = isFocusing ? focusArea ?? frame : frame
+        clientFrame = area
+        focusAnchor = isFocusing ? (frame, area) : nil
+        isAdjustingPane = false
+        paneResize = nil
         setMode(.stitched)
         followedID = activeID
-        knownSize = frame.size
+        knownSize = area.size
         follow.start(window.ref)
     }
 
@@ -568,7 +612,8 @@ final class StitchController {
             if let number = shown.client {
                 if self.mode != .stitched || self.followedID != id { self.attachHost(to: window, frame: frame) }
                 self.follow.setWindowNumber(number)
-                self.delegate?.stitchOrderHost(below: number)
+                if self.isFocusing { self.raiseCoveredPanes(front: front) }
+                self.delegate?.stitchOrderHost(below: self.lowestPane ?? number)
                 // 新窗口确实在台前且底板已就位，才隐藏同组的其他应用。
                 if self.stageEnabled, shown.host, self.grouped[snapshot.pid] == number, front == snapshot.pid {
                     self.hideOtherMembers(except: snapshot.pid)
@@ -680,6 +725,10 @@ final class StitchController {
 
     /// 菜单弹出期间主线程只处理菜单事件，因此必须同步排好。
     func reorderNow() {
+        if isFocusing, mode == .stitched {
+            if let lowestPane { delegate?.stitchOrderHost(below: lowestPane) }
+            return
+        }
         guard mode == .stitched, let activeID, let pid = snapshots[activeID]?.pid, let clientFrame,
               let host = delegate?.stitchPanel,
               let number = StageGrouper.presentation(pid: pid, frame: clientFrame, host: host).client else {
@@ -727,9 +776,11 @@ final class StitchController {
     }
 
     var dropRail: RailView? { delegate?.stitchRail }
-    var dropClientID: Int? {
-        guard mode == .stitched, let activeID, let window = snapshots[activeID]?.window else { return nil }
-        return AX.windowID(window.ref.element)
+    var dropClientIDs: Set<Int> {
+        guard mode == .stitched else { return [] }
+        if isFocusing { return paneNumbers }
+        guard let activeID, let window = snapshots[activeID]?.window else { return [] }
+        return AX.windowID(window.ref.element).map { [$0] } ?? []
     }
 
     /// 隐藏后系统暂时不列出窗口，仍用原窗口编号保留分组。窗口重建时重新核对。
@@ -782,7 +833,8 @@ final class StitchController {
         guard stageEnabled, let host = delegate?.stitchPanel else { return false }
         refreshGroup(on: host)
         // 让目标最后加入，系统自然激活它，避免每加入一个成员就切回底板。
-        let ids = (groupExisting ? apps.map(\.id).filter { $0 != target } : []) + [target]
+        // 同台的几块要一起在组里。
+        let ids = (groupExisting ? apps.map(\.id) : isFocusing ? paneIDs : []).filter { $0 != target } + [target]
         groupExisting = false
         let members = ids.compactMap { id -> StageGrouper.Member? in
             guard let snapshot = snapshots[id], let window = snapshot.window, id == target || !window.isMinimized,
@@ -841,7 +893,7 @@ final class StitchController {
             try? await Task.sleep(nanoseconds: 16_000_000)
             guard !Task.isCancelled, !app.isTerminated, StageGrouper.enabled else { return member }
             guard app.isHidden, let ref = window.windowWhileHidden() else { continue }
-            let frame = sharedFrame(for: window)
+            let frame = sharedFrame(for: window, id: target)
             if AX.frame(ref) != frame { AX.setFrame(frame, of: ref) }
             AX.setBool(false, kAXMinimizedAttribute, of: ref)
             // 微信隐藏时会重新创建辅助功能对象，后续合组和定位必须使用同一份引用。
@@ -986,7 +1038,8 @@ final class StitchController {
     func titleCandidate(pid: pid_t, point: CGPoint) -> AXRef? {
         guard mode == .stitched, !isSwitching, !isGrouping, !isDraggingHost,
               let activeID, followedID == activeID, let snapshot = snapshots[activeID], snapshot.pid == pid,
-              let frame = clientFrame, frame.contains(point), point.y - frame.minY < 64 else { return nil }
+              let frame = isFocusing ? paneFrames[activeID] : clientFrame,
+              frame.contains(point), point.y - frame.minY < 64 else { return nil }
         return snapshot.window?.ref
     }
 
@@ -998,6 +1051,7 @@ final class StitchController {
         let screen = Screens.visibleAXFrame(containing: frame)
         let target = fitted(Metrics.layout.toggleZoom(frame, in: screen, restoring: &restoreFrame))
         guard target != frame else { return }
+        if isFocusing { return relayout(in: target) }
         // 切换应用时沿用最终的布局，中间帧只负责显示。
         sharedOrigin = target.origin
         clientFrame = target
@@ -1011,6 +1065,14 @@ final class StitchController {
         switch event {
         case .zooming(let frame):
             delegate?.stitchApplyHost(mode: .stitched, frame: host(for: frame), dragging: false)
+        case .moved(let frame, let dragging) where isFocusing:
+            paneMoved(to: frame, dragging: dragging)
+        case .settled(let frame) where isFocusing:
+            paneSettled(at: frame)
+        case .minimized where isFocusing, .lost where isFocusing:
+            guard pendingWindow == nil, let activeID else { return }
+            paneLeft(activeID)
+            scan()
         case .moved(let frame, let dragging):
             sharedOrigin = frame.origin
             clientFrame = frame
@@ -1041,7 +1103,11 @@ final class StitchController {
     /// 拖动底板时只向应用写入最新位置。底板跟随应用的实际移动，慢写入不会挡住位置采样。
     func dragHost(toAppKit frame: CGRect) {
         guard let hostDrag, requestedID == nil else { return }
-        let origin = Metrics.layout.client(in: Screens.toAX(frame)).origin
+        var origin = Metrics.layout.client(in: Screens.toAX(frame)).origin
+        if isFocusing, let focusAnchor {
+            origin.x += focusAnchor.frame.minX - focusAnchor.area.minX
+            origin.y += focusAnchor.frame.minY - focusAnchor.area.minY
+        }
         guard hostDrag.positions.offer(origin) else { return }
         actionQueue.async {
             guard let point = hostDrag.positions.take() else { return }
@@ -1056,12 +1122,13 @@ final class StitchController {
     }
 
     func screensChanged() {
-        if mode == .stitched, let clientFrame { fitClient(from: clientFrame) }
+        guard mode == .stitched, let clientFrame else { return }
+        if isFocusing { relayout(in: fitted(clientFrame)) } else { fitClient(from: clientFrame) }
     }
 
     /// 刚调完大小就切换时，跟随循环可能还没发出停止移动的通知。
     private func rememberCurrentSize() {
-        guard mode == .stitched, followedID == activeID, let size = clientFrame?.size,
+        guard !isFocusing, mode == .stitched, followedID == activeID, let size = clientFrame?.size,
               let known = knownSize, size != known,
               let activeID, let window = snapshots[activeID]?.window,
               !AX.bool(window.ref.element, "AXFullScreen") else { return }
@@ -1091,6 +1158,436 @@ final class StitchController {
             size: CGSize(width: max(client.width, Metrics.minClient.width), height: max(client.height, Metrics.minClient.height))
         )
         return Metrics.layout.fit(client, in: Screens.visibleAXFrame(containing: client))
+    }
+
+    // MARK: - 同台
+
+    var focus: FocusLayout? { preferences.focus }
+    private var paneIDs: [String] { focus?.ids ?? [] }
+
+    /// 各块的位置，以主屏左上角为原点。
+    var paneFrames: [String: CGRect] {
+        guard isFocusing, let focus, let focusArea else { return [:] }
+        return focus.frames(in: focusArea, minimums: minimums)
+    }
+
+    var focusSeams: [FocusLayout.Seam: CGRect] {
+        guard isFocusing, let focus, let focusArea else { return [:] }
+        return focus.seams(in: focusArea, minimums: minimums)
+    }
+
+    private var paneNumbers: Set<Int> {
+        Set(paneIDs.compactMap { snapshots[$0]?.window }.compactMap { AX.windowID($0.ref.element) ?? $0.number })
+    }
+
+    private var lowestPane: Int? {
+        guard isFocusing, let focusArea else { return nil }
+        return StageGrouper.lowest(of: paneNumbers, in: focusArea)
+    }
+
+    /// 当前应用离开后接替它的应用，同台时先从其余几块里选。
+    private var nextApp: HostedApp? {
+        let panes = isFocusing ? apps.filter { paneIDs.contains($0.id) } : []
+        return panes.first(where: canShow) ?? apps.first(where: canShow)
+    }
+
+    func dragPlace(for id: String, at point: CGPoint) -> DragPlace {
+        guard mode == .stitched, let clientFrame else { return .desktop }
+        let point = Screens.toAX(CGRect(origin: point, size: .zero)).origin
+        guard host(for: clientFrame).contains(point) else { return .desktop }
+        guard let drop = drop(id, at: point) else { return .stay }
+        return .stage(hint: drop.kind.hint, zone: drop.zone)
+    }
+
+    private func drop(_ id: String, at point: CGPoint) -> FocusLayout.Drop? {
+        guard mode == .stitched, !isSwitching, !isGrouping, let clientFrame, let activeID else { return nil }
+        let layout = isFocusing ? focus : FocusLayout(activeID)
+        return layout?.drop(id, at: point, in: clientFrame)
+    }
+
+    /// 把侧栏图标放进内容区。
+    func placeOnStage(_ id: String, at point: CGPoint) {
+        guard let drop = drop(id, at: Screens.toAX(CGRect(origin: point, size: .zero)).origin) else { return }
+        if drop.kind == .swap {
+            preferences.focus = drop.layout
+            return relayout()
+        }
+        lastPlaced = id
+        enterFocus(drop.layout, showing: id)
+    }
+
+    /// 在同台和只看一个之间切换。
+    func toggleFocus() {
+        guard !isGrouping, !isSwitching, let focus else { return }
+        if isFocusing {
+            endFocus()
+            save()
+            return showPanes()
+        }
+        let missing = apps.filter { focus.ids.contains($0.id) && !canShow($0) }
+        guard missing.isEmpty else {
+            delegate?.stitchShowNotice("先打开「\(missing.map(\.name).joined(separator: "、"))」，再回到同台")
+            return
+        }
+        lastPlaced = nil
+        enterFocus(focus, showing: activeID.flatMap { focus.ids.contains($0) ? $0 : nil } ?? focus.ids[0])
+    }
+
+    private func enterFocus(_ layout: FocusLayout, showing id: String) {
+        rememberCurrentSize()
+        if !isFocusing || focusArea == nil {
+            // 在当前窗口的范围内平分，窗口的大小和位置不变。
+            focusArea = clientFrame ?? activeID.flatMap { snapshots[$0]?.window }.map { sharedFrame(for: $0, id: nil) }
+                ?? delegate.map { Metrics.layout.client(in: Screens.toAX($0.stitchPanel.frame)) }
+        }
+        focusArea = focusArea.map { roomy($0, for: layout) }
+        isFocusing = true
+        watchPanes()
+        preferences.focus = layout
+        save()
+        delegate?.stitchDidChange()
+        activate(id)
+    }
+
+    /// 内容区太小时放大到每一块都不小于下限。
+    private func roomy(_ area: CGRect, for layout: FocusLayout) -> CGRect {
+        let least = layout.smallest(minimums)
+        guard area.width < least.width || area.height < least.height else { return area }
+        return fitted(CGRect(origin: area.origin, size: CGSize(width: max(area.width, least.width), height: max(area.height, least.height))))
+    }
+
+    /// 只看一个和同台共用一个窗口，大小和位置始终一致。
+    private func shareFocusArea() {
+        guard let focusArea else { return }
+        sharedOrigin = focusArea.origin
+        preferences.sharedWindowSize = focusArea.size
+    }
+
+    private func endFocus() {
+        shareFocusArea()
+        isFocusing = false
+        focusArea = nil
+        focusAnchor = nil
+        shownPanes = [:]
+        paneSizes = [:]
+        stray = nil
+        missingPanes = [:]
+        watchTimer?.invalidate()
+        watchTimer = nil
+    }
+
+    /// 从排列里去掉一个应用。只剩一个时结束同台。
+    private func forgetPane(_ id: String) {
+        guard var layout = focus, layout.ids.contains(id) else { return }
+        layout.remove(id)
+        missingPanes[id] = nil
+        shownPanes[id] = nil
+        preferences.focus = layout.isShared ? layout : nil
+        if !layout.isShared, isFocusing { endFocus() }
+        save()
+    }
+
+    /// 同台时选中不在台上的应用，换掉当前这块。
+    private func replacePane(with id: String) {
+        guard isFocusing, var layout = focus, !layout.ids.contains(id), apps.contains(where: { $0.id == id }) else { return }
+        layout.replace(activeID.flatMap { layout.ids.contains($0) ? $0 : nil } ?? layout.ids[0], with: id)
+        lastPlaced = id
+        preferences.focus = layout
+        save()
+        delegate?.stitchDidChange()
+    }
+
+    /// 从同台中收起一块，应用仍留在侧栏。
+    func removePane(_ id: String) {
+        guard isFocusing, !isGrouping, !isSwitching, let layout = focus, layout.ids.contains(id) else { return }
+        var rest = layout
+        rest.remove(id)
+        forgetPane(id)
+        delegate?.stitchDidChange()
+        // 先把焦点交给别的块再隐藏，否则系统会切到组外的应用。
+        if activeID == id { activate(rest.ids[0]) } else { showPanes() }
+    }
+
+    /// 某一块关闭、退出或被用户最小化，其余的补上它的位置。
+    private func paneLeft(_ id: String) {
+        guard isFocusing, var rest = focus, rest.ids.contains(id) else { return }
+        rest.remove(id)
+        forgetPane(id)
+        let next = rest.ids[0], wasActive = activeID == id
+        if wasActive { activeID = next }
+        showPanes()
+        delegate?.stitchDidChange()
+        // 前台停在没有窗口的应用上时，台前调度会把整组收走。用户刚才就在这里，焦点交给旁边那块。
+        if wasActive, CACurrentMediaTime() - paneFrontTime < 0.6 { activate(next) }
+    }
+
+    /// 关闭窗口没有统一的通知，有的应用只是把窗口藏起来。直接看窗口还在不在屏幕上，消失后马上补位。
+    private func watchPanes() {
+        guard watchTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.08, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkPanes() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        watchTimer = timer
+    }
+
+    private func checkPanes() {
+        guard isFocusing, mode == .stitched, !isSwitching, !isGrouping, let host = delegate?.stitchPanel else { return }
+        let numbers = Dictionary(uniqueKeysWithValues: paneIDs.compactMap { id in
+            snapshots[id]?.window.flatMap { $0.number ?? AX.windowID($0.ref.element) }.map { (id, $0) }
+        })
+        let visible = StageGrouper.onScreen(Set(numbers.values).union([host.windowNumber]))
+        // 切到其他桌面空间时底板也不在；收进台前调度的缩略图时底板会缩小，有几块也不再显示。都不是窗口关闭。
+        guard let place = visible[host.windowNumber], place.isClose(to: Screens.toAX(host.frame), within: 4) else {
+            return missingPanes = [:]
+        }
+        shownPanes = shownPanes.filter { paneIDs.contains($0.key) }
+        if let front = NSWorkspace.shared.frontmostApplication?.processIdentifier, paneIDs.contains(where: { snapshots[$0]?.pid == front }) {
+            paneFrontTime = CACurrentMediaTime()
+        }
+        for id in paneIDs {
+            if let number = numbers[id], visible[number] != nil {
+                shownPanes[id] = number
+                missingPanes[id] = nil
+            } else if shownPanes[id] != nil {
+                missingPanes[id, default: 0] += 1
+            }
+        }
+        checkStrays(visible, numbers: numbers)
+        guard let id = missingPanes.first(where: { $0.value == 2 })?.key else { return }
+        findWindow(for: id)
+    }
+
+    /// 拖边框改大小时系统不会激活那个应用，跟随循环只看当前这块，其他几块在这里核对。
+    private func checkStrays(_ visible: [Int: CGRect], numbers: [String: Int]) {
+        guard !isResizing, !isAdjustingPane, !isDraggingHost, let layout = focus, let area = focusArea else { return }
+        let isPressed = NSEvent.pressedMouseButtons & 1 != 0
+        if let stray {
+            guard let number = numbers[stray.id], let frame = visible[number] else { return self.stray = nil }
+            var next = stray.layout
+            let grown = next.adopt(frame, for: stray.id, in: stray.area)
+            preferences.focus = next
+            guard isPressed else {
+                self.stray = nil
+                mover.finishResizing()
+                return relayout(in: fitted(grown))
+            }
+            focusArea = grown
+            clientFrame = grown
+            applyHost()
+            for (id, pane) in paneFrames where id != stray.id {
+                if let window = snapshots[id]?.window?.ref { mover.resize(id, window: window, to: pane) }
+            }
+        } else if isPressed {
+            // 只认大小变了的，位置变化由点击激活后的跟随处理。
+            for (id, wanted) in paneFrames where id != activeID {
+                guard let number = numbers[id], let frame = visible[number], let settled = paneSizes[id],
+                      abs(frame.width - settled.width) > 3 || abs(frame.height - settled.height) > 3,
+                      !frame.isClose(to: wanted, within: 3) else { continue }
+                stopFollowing()
+                stray = (id, layout, area)
+                return
+            }
+        } else {
+            paneSizes = numbers.compactMapValues { visible[$0]?.size }
+        }
+    }
+
+    /// 应用可能只是换了一个窗口，或者还有别的窗口可用。没有时才让出位置。
+    private func findWindow(for id: String) {
+        guard let old = snapshots[id] else { return paneLeft(id) }
+        let closed = shownPanes[id]
+        scanQueue.async { [weak self] in
+            let found = AppScanner.snapshots(of: [AppScanner.Target(bundleID: id, pid: old.pid, current: nil)]).first
+            let number = found?.window.flatMap { $0.number }
+            let isUsable = found?.window?.isMinimized == false && number != closed
+            DispatchQueue.main.async {
+                guard let self, self.isFocusing, self.paneIDs.contains(id), self.missingPanes[id] != nil else { return }
+                guard isUsable, let found, let number, StageGrouper.onScreen([number])[number] != nil else { return self.paneLeft(id) }
+                self.snapshots[id] = found
+                self.shownPanes[id] = nil
+                self.missingPanes[id] = nil
+                self.showPanes()
+            }
+        }
+    }
+
+    /// 按当前的排列重新摆放，不改变焦点。
+    private func showPanes() {
+        guard let activeID, let snapshot = snapshots[activeID] else { return }
+        if let window = snapshot.window, hiddenByUs[snapshot.pid] == nil { alignWindow(window) } else { activate(activeID) }
+        // 回到只看一个时先收起其余几块，底板缩小后不会露出它们。焦点已在当前应用上，系统不会切走。
+        if !isFocusing, NSWorkspace.shared.frontmostApplication?.processIdentifier == snapshot.pid {
+            if stageEnabled { hideOtherMembers(except: snapshot.pid) } else { hide(apps.filter { $0.id != activeID }.compactMap(\.pid)) }
+        }
+        delegate?.stitchDidChange()
+    }
+
+    private func relayout(in area: CGRect? = nil) {
+        guard isFocusing else { return }
+        if let area = area ?? focusArea { focusArea = focus.map { roomy(area, for: $0) } ?? area }
+        shareFocusArea()
+        save()
+        showPanes()
+    }
+
+    /// 摆好每一块。已经到位的不写入，稍后核对应用实际接受的尺寸。
+    private func arrangePanes() {
+        guard let layout = focus, let area = focusArea else { return }
+        let frames = paneFrames
+        let panes = layout.ids.compactMap { id -> (id: String, app: NSRunningApplication, window: AppWindow, isHidden: Bool, frame: CGRect)? in
+            guard let snapshot = snapshots[id], let frame = frames[id],
+                  let app = NSRunningApplication(processIdentifier: snapshot.pid) else { return nil }
+            let hidden = hiddenByUs.removeValue(forKey: snapshot.pid)
+            if hidden != nil { shownPanes[id] = nil }
+            guard let window = hidden?.window ?? snapshot.window else { return nil }
+            return (id, app, window, hidden != nil, frame)
+        }
+        actionQueue.async { [weak self] in
+            // 各应用互不等待，慢的不会拖住其他几块。
+            DispatchQueue.concurrentPerform(iterations: panes.count) { index in
+                let pane = panes[index]
+                // 先在隐藏时摆好，显示出来就在自己的位置上。
+                let window = pane.isHidden ? pane.window.windowWhileHidden() ?? pane.window.ref.element : pane.window.ref.element
+                if AX.frame(window) != pane.frame { AX.setFrame(pane.frame, of: window) }
+                if pane.isHidden { pane.app.unhide() }
+            }
+            // 有些应用分步调整大小，停稳后读到的才是它的最小尺寸。等待时不占用切换队列。
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.2) {
+                let actual = Dictionary(uniqueKeysWithValues: panes.compactMap { pane in
+                    AX.frame(pane.window.ref.element).map { (pane.id, $0.size) }
+                })
+                DispatchQueue.main.async { self?.checkMinimums(actual, expected: frames, layout: layout, area: area) }
+            }
+        }
+    }
+
+    /// 应用不肯缩小时，从旁边让出空间。整个屏幕都放不下就撤回刚放上来的那一个。
+    private func checkMinimums(_ actual: [String: CGSize], expected: [String: CGRect], layout: FocusLayout, area: CGRect) {
+        guard isFocusing, focus == layout, focusArea == area, !isAdjustingPane, !isResizing, !isGrouping else { return }
+        var next = minimums
+        for (id, size) in actual {
+            guard let wanted = expected[id]?.size else { continue }
+            if size.width > wanted.width + 4 { next[id, default: .zero].width = size.width }
+            if size.height > wanted.height + 4 { next[id, default: .zero].height = size.height }
+        }
+        guard next != minimums else { return }
+        minimums = next
+        let needed = layout.minimum(minimums)
+        let grown = CGRect(origin: area.origin, size: CGSize(width: max(area.width, needed.width), height: max(area.height, needed.height)))
+        let fit = fitted(grown)
+        if fit.width < needed.width || fit.height < needed.height {
+            let name = apps.first { $0.id == lastPlaced }?.name
+            delegate?.stitchShowNotice(name.map { "屏幕放不下「\($0)」" } ?? "屏幕放不下这几个应用")
+            if let lastPlaced, layout.ids.contains(lastPlaced) { return removePane(lastPlaced) }
+        }
+        relayout(in: fit)
+    }
+
+    /// 没有开启台前调度时，系统只把当前这块带到前面，其余的由这里提上来。
+    private func raiseCoveredPanes(front: pid_t?) {
+        guard !stageEnabled, let focusArea, let activeID, let active = snapshots[activeID], active.pid == front else { return }
+        let panes = paneIDs.compactMap { snapshots[$0] }
+        guard StageGrouper.isCovered(paneNumbers, by: Set(panes.map(\.pid) + [getpid()]), in: focusArea) else { return }
+        let windows = (panes.filter { $0.pid != active.pid } + [active]).compactMap { $0.window?.ref }
+        actionQueue.async { windows.forEach { AX.raise($0.element) } }
+    }
+
+    private func paneMoved(to frame: CGRect, dragging: Bool) {
+        lastMove = ProcessInfo.processInfo.systemUptime
+        if NSEvent.pressedMouseButtons & 1 != 0 { isAdjustingPane = true }
+        guard isAdjustingPane, let focusAnchor, let focus else {
+            // 不是用户拖动，多半是正在摆放。
+            focusAnchor = focusArea.map { (frame, $0) }
+            return
+        }
+        // 应用用自己的方式改了大小，其他几块跟着变。松手后再按各自的下限对齐。
+        if paneResize != nil || !frame.isClose(to: CGRect(origin: frame.origin, size: focusAnchor.frame.size), within: 1) {
+            let start = paneResize ?? (focus, focusAnchor.area)
+            paneResize = start
+            var layout = start.layout
+            guard let activeID else { return }
+            focusArea = layout.adopt(frame, for: activeID, in: start.area)
+            preferences.focus = layout
+            clientFrame = focusArea
+            applyHost()
+            for (id, pane) in paneFrames where id != activeID {
+                if let window = snapshots[id]?.window?.ref { mover.resize(id, window: window, to: pane) }
+            }
+            return
+        }
+        let area = focusAnchor.area.offsetBy(dx: frame.minX - focusAnchor.frame.minX, dy: frame.minY - focusAnchor.frame.minY)
+        guard area != focusArea else { return applyHost(dragging: dragging) }
+        focusArea = area
+        clientFrame = area
+        applyHost(dragging: dragging)
+        for (id, pane) in focus.frames(in: area, minimums: minimums) where id != activeID {
+            if let window = snapshots[id]?.window?.ref { mover.move(id, window: window, to: pane.origin) }
+        }
+    }
+
+    private func paneSettled(at frame: CGRect) {
+        guard !isDraggingHost, isAdjustingPane, let focusAnchor, let activeID, let area = focusArea else { return }
+        isAdjustingPane = false
+        if paneResize != nil {
+            paneResize = nil
+            mover.finishResizing()
+            // 用户能缩到的尺寸说明原来记的最小值已经不准。
+            if let known = minimums[activeID], frame.width < known.width || frame.height < known.height { minimums[activeID] = nil }
+            relayout(in: fitted(area))
+        } else if frame.origin != focusAnchor.frame.origin {
+            // 快速甩动后其他几块可能还差一点，停下来时再对齐一次。
+            relayout(in: fitted(area))
+        }
+    }
+
+    /// 正在拖动缝或外框，几块一起实时变化。
+    var isResizing: Bool { resizing != nil }
+
+    /// `receiver` 是指针下的窗口，被其他窗口挡住时不接管。
+    func beginResize(at point: CGPoint, receiver: Int) -> Bool {
+        guard isFocusing, mode == .stitched, !isSwitching, !isGrouping, let focus, let focusArea,
+              receiver == delegate?.stitchPanel.windowNumber || paneNumbers.contains(receiver),
+              let grip = focus.grip(at: point, in: focusArea, minimums: minimums) else { return false }
+        resizing = (grip, focus, focusArea, point)
+        resizePoint = point
+        // 停止跟随，避免把写入的尺寸当成用户调整。
+        stopFollowing()
+        mover.onLimit = { [weak self] id, size in
+            guard let self, self.isResizing else { return }
+            let known = self.minimums[id] ?? .zero
+            self.minimums[id] = CGSize(width: max(known.width, size.width), height: max(known.height, size.height))
+            self.resize(to: self.resizePoint)
+        }
+        return true
+    }
+
+    /// 每次都从按下时的状态算起，来回拖动不会累积误差。
+    func resize(to point: CGPoint) {
+        guard let resizing else { return }
+        resizePoint = point
+        let next = resizing.layout.pulled(
+            resizing.grip, by: CGVector(dx: point.x - resizing.start.x, dy: point.y - resizing.start.y), in: resizing.area,
+            limit: Metrics.layout.client(in: Screens.visibleAXFrame(containing: resizing.area)), minimums: minimums
+        )
+        preferences.focus = next.layout
+        focusArea = next.area
+        clientFrame = next.area
+        applyHost()
+        resizePanes()
+    }
+
+    func endResize() {
+        guard resizing != nil else { return }
+        resizing = nil
+        mover.finishResizing()
+        relayout()
+    }
+
+    private func resizePanes() {
+        for (id, frame) in paneFrames {
+            if let window = snapshots[id]?.window?.ref { mover.resize(id, window: window, to: frame) }
+        }
     }
 
     // MARK: - 应用列表
@@ -1146,7 +1643,7 @@ final class StitchController {
         grouped.removeValue(forKey: item.pid)
         removeFromList(id, restoreFocus: false)
         if wasActive {
-            if let next = apps.first(where: canShow), let snapshot = snapshots[next.id], let window = snapshot.window {
+            if let next = nextApp, let snapshot = snapshots[next.id], let window = snapshot.window {
                 activeID = next.id
                 hiddenByUs.removeValue(forKey: snapshot.pid)
                 NSRunningApplication(processIdentifier: snapshot.pid)?.unhide()
@@ -1199,6 +1696,9 @@ final class StitchController {
 
     private func removeFromList(_ id: String, restoreFocus: Bool) {
         apps.removeAll { $0.id == id }
+        let wasPane = isFocusing && paneIDs.contains(id)
+        forgetPane(id)
+        defer { if wasPane, let activeID, activeID != id { showPanes() } }
         if pendingWindow?.id == id { pendingWindow = nil }
         if requestedID == id { requestedID = nil }
         if let pid = snapshots.removeValue(forKey: id)?.pid, hiddenByUs.removeValue(forKey: pid) != nil {

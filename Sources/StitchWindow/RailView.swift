@@ -162,6 +162,8 @@ final class AppCell: RailCell {
     private(set) var app: HostedApp
     fileprivate override var name: String { app.name }
     var isActive = false
+    /// 同台但不是当前这块。
+    var isOnStage = false
     var onDrag: ((AppCell, NSEvent) -> Void)?
     var onDrop: ((AppCell, NSEvent) -> Void)?
     var makeMenu: (() -> NSMenu)?
@@ -199,8 +201,8 @@ final class AppCell: RailCell {
         // 未运行的应用淡显，点击后启动。
         iconLayer.opacity = app.pid == nil ? 0.4 : 1
         ring.contentsScale = contentScale
-        ring.strokeColor = palette.accent.cgColor
-        ring.isHidden = !isActive
+        ring.strokeColor = palette.accent.withAlphaComponent(isActive ? 1 : 0.45).cgColor
+        ring.isHidden = !isActive && !isOnStage
         badge.isHidden = app.badge == nil
         guard let count = app.badge else { return }
         let image = Self.badgeImage(count)
@@ -373,6 +375,49 @@ final class UpdateCell: RailCell {
     }
 }
 
+/// 画出当前的排列，点一下在同台和只看一个之间切换。
+final class FocusCell: RailCell {
+    static let height: CGFloat = 44
+    private let shape = CAShapeLayer()
+    private var layout: FocusLayout?
+    private var isOn = false
+    fileprivate override var name: String { isOn ? "只看一个" : "回到同台" }
+
+    init() {
+        super.init(frame: .zero)
+        shape.lineWidth = 1.6
+        tile.addSublayer(shape)
+    }
+
+    func show(_ layout: FocusLayout?, isOn: Bool, palette: Palette) {
+        self.layout = layout
+        self.isOn = isOn
+        self.palette = palette
+        setAccessibilityLabel(name)
+        withoutAnimation(updateTile)
+    }
+
+    fileprivate override func updateTile() {
+        guard let layout else { return }
+        let box = CGRect(x: 8, y: 12, width: 34, height: 26), gap: CGFloat = 3, path = CGMutablePath()
+        // 比例只取大概，太窄的格子在这个尺寸下看不清。
+        func part(_ total: CGFloat, _ ratio: CGFloat) -> CGFloat { ((total - gap) * min(max(ratio, 0.34), 0.66)).rounded() }
+        let left = part(box.width, layout.split)
+        for (column, rows) in layout.columns.enumerated() {
+            let x = column == 0 ? box.minX : box.minX + left + gap, width = column == 0 ? left : box.width - left - gap
+            let top = rows.count == 2 ? part(box.height, layout.across[column]) : box.height
+            for row in rows.indices {
+                let frame = CGRect(x: x, y: row == 0 ? box.minY : box.minY + top + gap, width: width, height: row == 0 ? top : box.height - top - gap)
+                path.addRoundedRect(in: frame.insetBy(dx: 0.8, dy: 0.8), cornerWidth: 3, cornerHeight: 3)
+            }
+        }
+        shape.contentsScale = contentScale
+        shape.path = path
+        shape.strokeColor = (isOn ? palette.seam : palette.secondaryText).cgColor
+        shape.fillColor = isOn ? palette.seam.withAlphaComponent(0.16).cgColor : isHovering ? palette.hover.cgColor : nil
+    }
+}
+
 /// 拖入时让出的位置：缝线虚框和应用图标。
 final class GhostCell: PlateView {
     private let frameLayer = CAShapeLayer()
@@ -426,6 +471,13 @@ protocol RailSource: AnyObject {
     func remove(_ id: String)
     func releaseToDesktop(_ id: String, at point: CGPoint)
     func reorderNow()
+    /// 同台的排列，没有时不显示布局按钮。
+    var focus: FocusLayout? { get }
+    var isFocusing: Bool { get }
+    func dragPlace(for id: String, at point: CGPoint) -> DragPlace
+    func placeOnStage(_ id: String, at point: CGPoint)
+    func removePane(_ id: String)
+    func toggleFocus()
 }
 
 extension StitchController: RailSource {
@@ -448,6 +500,8 @@ final class RailView: PlateView {
     let add = IconCell(symbol: "plus", title: "添加应用", isDashed: true)
     private let settings = IconCell(symbol: "gearshape", title: "设置")
     let update = UpdateCell()
+    private let focus = FocusCell()
+    private let zone = ZoneGuide()
 
     init(controller: RailSource) {
         self.controller = controller
@@ -458,8 +512,10 @@ final class RailView: PlateView {
         scroll.verticalScrollElasticity = .none
         scroll.documentView = list
         list.addSubview(add)
-        [logo, scroll, update, settings].forEach(addSubview)
-        [add, update, settings].forEach(showName)
+        [logo, focus, scroll, update, settings].forEach(addSubview)
+        [add, focus, update, settings].forEach(showName)
+        focus.isHidden = true
+        focus.onClick = { [weak self] in self?.controller.toggleFocus() }
         update.isHidden = true
         update.onClick = { [weak self] in self?.delegate?.railShowUpdate() }
 
@@ -522,6 +578,8 @@ final class RailView: PlateView {
         reloadUpdate()
         [add, settings].forEach { $0.apply(palette) }
         logo.palette = palette
+        focus.isHidden = controller.focus == nil
+        focus.show(controller.focus, isOn: controller.isFocusing, palette: palette)
 
         var reusable = Dictionary(uniqueKeysWithValues: cells.map { ($0.app.id, $0) })
         let known = cells.count
@@ -531,6 +589,7 @@ final class RailView: PlateView {
             cell.palette = palette
             if !controller.isGrouping { cell.isHidden = false }
             cell.isActive = app.id == controller.activeID
+            cell.isOnStage = controller.isFocusing && controller.focus?.ids.contains(app.id) == true
             cell.update(app, icon: controller.icon(for: app))
             return cell
         }
@@ -632,7 +691,8 @@ final class RailView: PlateView {
         settings.frame = NSRect(x: 0, y: bounds.height - button - 6, width: width, height: button)
         update.frame = settings.frame.offsetBy(dx: 0, dy: -button)
         let bottom = update.isHidden ? settings.frame.minY : update.frame.minY
-        let top = logo.frame.maxY - 9
+        focus.frame = NSRect(x: 0, y: logo.frame.maxY + 1, width: width, height: FocusCell.height)
+        let top = focus.isHidden ? logo.frame.maxY - 9 : focus.frame.maxY - 9
         scroll.frame = NSRect(x: 0, y: top, width: width, height: max(0, bottom - top - 4))
         layoutCells()
     }
@@ -747,8 +807,11 @@ final class RailView: PlateView {
         drag.travel = drag.plan.limited((pointer.y - drag.grab.y - start) / AppCell.height)
         let point = window.convertPoint(toScreen: event.locationInWindow)
         let center = CGPoint(x: point.x - drag.grab.x, y: point.y + drag.grab.y)
+        let place = drag.detaching ? controller.dragPlace(for: cell.app.id, at: point) : .stay
+        if case .stage(_, let area) = place { zone.show(area, palette: palette) } else { zone.hide() }
         let hint: String
-        if !drag.detaching { hint = "" }
+        if case .stage(let label, _) = place { hint = label }
+        else if case .stay = place { hint = "" }
         else if cell.app.pid == nil { hint = "松开以移出侧栏" }
         else if drag.preview.overStrip(point) { hint = "松开以移出分组" }
         else { hint = "松开以放到桌面" }
@@ -763,12 +826,21 @@ final class RailView: PlateView {
     private func dropped(_ cell: AppCell, _ event: NSEvent) {
         guard let drag, drag.cell === cell else { return }
         self.drag = nil
+        zone.hide()
         cell.tile.isHidden = false
         // 按下时底板被降到普通层以下，系统分组核对前先恢复窗口层级。
         controller.reorderNow()
         guard !controller.isGrouping else { return drag.preview.finish(detaching: false) }
         if let window, shouldDetach(event) {
             let point = window.convertPoint(toScreen: event.locationInWindow)
+            let place = controller.dragPlace(for: cell.app.id, at: point)
+            guard case .desktop = place else {
+                drag.preview.finish(detaching: false)
+                if case .stage = place { controller.placeOnStage(cell.app.id, at: point) }
+                cells.forEach { $0.syncHover() }
+                onDragChange?()
+                return
+            }
             let strip = drag.preview.overStrip(point)
             drag.preview.finish(detaching: true, intoStrip: strip)
             if strip {
@@ -825,6 +897,9 @@ final class RailView: PlateView {
         let menu = NSMenu()
         menu.addItem(ActionItem("切换到此应用") { [weak self] in self?.controller.activate(id) })
         menu.addItem(ActionItem("移到首位") { [weak self] in self?.controller.move(id, to: 0) })
+        if controller.isFocusing, controller.focus?.ids.contains(id) == true {
+            menu.addItem(ActionItem("从同台中收起") { [weak self] in self?.controller.removePane(id) })
+        }
         menu.addItem(.separator())
         menu.addItem(ActionItem("从窗口中移除") { [weak self] in self?.controller.remove(id) })
         return menu

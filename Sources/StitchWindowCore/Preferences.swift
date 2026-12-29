@@ -12,6 +12,8 @@ public struct Preferences: Equatable, Sendable {
     public var hostedApps: [HostedAppEntry] = []
     /// 所有已加入应用共用的窗口尺寸，不含侧栏和外框。
     public var sharedWindowSize: CGSize?
+    /// 同台的排列，退出同台后保留。
+    public var focus: FocusLayout?
     public var shortcuts = ShortcutTable.standard
     public var checksForUpdates = true
     public var sharesUsage = true
@@ -23,7 +25,7 @@ public struct Preferences: Equatable, Sendable {
 
 extension Preferences: Codable {
     private enum Key: String, CodingKey {
-        case theme, shortcuts
+        case theme, shortcuts, focus
         case hostedApps = "hosted_apps"
         case sharedWindowSize = "shared_window_size"
         case checksForUpdates = "checks_for_updates"
@@ -43,6 +45,7 @@ extension Preferences: Codable {
         if let value = try? fields.decode(ShortcutTable.self, forKey: .shortcuts) { shortcuts = value }
         if let value = try? fields.decode(Bool.self, forKey: .checksForUpdates) { checksForUpdates = value }
         if let value = try? fields.decode(Bool.self, forKey: .sharesUsage) { sharesUsage = value }
+        focus = try? fields.decode(FocusLayout.self, forKey: .focus)
         usagePing = try? fields.decode(UsagePing.self, forKey: .usagePing)
     }
 
@@ -51,6 +54,7 @@ extension Preferences: Codable {
         try fields.encode(theme, forKey: .theme)
         try fields.encode(hostedApps, forKey: .hostedApps)
         try fields.encodeIfPresent(sharedWindowSize, forKey: .sharedWindowSize)
+        try fields.encodeIfPresent(focus, forKey: .focus)
         if !checksForUpdates { try fields.encode(false, forKey: .checksForUpdates) }
         if !sharesUsage { try fields.encode(false, forKey: .sharesUsage) }
         try fields.encodeIfPresent(usagePing, forKey: .usagePing)

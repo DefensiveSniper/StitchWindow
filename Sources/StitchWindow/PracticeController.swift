@@ -394,6 +394,13 @@ extension PracticeController: RailSource {
     /// 练习不涉及系统的窗口列表。
     var stageEnabled: Bool { false }
     func reorderNow() {}
+    /// 练习里还没有同台。
+    var focus: FocusLayout? { nil }
+    var isFocusing: Bool { false }
+    func dragPlace(for id: String, at point: CGPoint) -> DragPlace { panel.frame.contains(point) ? .stay : .desktop }
+    func placeOnStage(_ id: String, at point: CGPoint) {}
+    func removePane(_ id: String) {}
+    func toggleFocus() {}
 
     func icon(for app: HostedApp) -> NSImage { PracticeApp(rawValue: app.id)?.icon ?? NSImage() }
 
