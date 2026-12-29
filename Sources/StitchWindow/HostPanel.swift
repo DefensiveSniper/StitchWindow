@@ -7,27 +7,30 @@ final class HostPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     /// 右键不经过视图的延迟排序，底板会先跑到应用窗口上方，需要立刻排回去。
     var onRightMouseDown: (() -> Void)?
-    /// 底板当前是否垫在应用窗口下面。欢迎页是独立窗口，不需要压低。
+    /// 底板当前是否垫在应用窗口下面。欢迎页是独立窗口，不需要排序。
     var isBacking: () -> Bool = { false }
-    /// 松开新增或设置按钮后，把底板排回应用窗口正下方。
-    var onButtonReleased: (() -> Void)?
-    private var isPressingButton = false
+    /// 按下和松开侧栏时，把底板排回应用窗口正下方。
+    var onPress: (() -> Void)?
+    private var isPressing = false
 
     override func sendEvent(_ event: NSEvent) {
         if event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) {
             NSApp.preventWindowOrdering()
             onRightMouseDown?()
-        } else if event.type == .leftMouseDown, contentView?.hitTest(event.locationInWindow) is AppCell {
-            // 松开鼠标时系统可能先把底板提到最前，按下时就让它留在普通窗口下方。
-            level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
         } else if event.type == .leftMouseDown, isBacking(), contentView?.hitTest(event.locationInWindow) is RailCell {
-            level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
-            isPressingButton = true
-        } else if event.type == .leftMouseUp, isPressingButton {
-            isPressingButton = false
-            onButtonReleased?()
+            isPressing = true
+            settle()
+        } else if event.type == .leftMouseUp, isPressing {
+            isPressing = false
+            settle()
         }
         super.sendEvent(event)
+    }
+
+    /// 系统会在按下或松开后把底板提到最前，前后各排一次。不能降低窗口层级，否则台前调度的缩略图会浮到侧栏上面。
+    private func settle() {
+        onPress?()
+        DispatchQueue.main.async { [weak self] in self?.onPress?() }
     }
 
     /// 拼接时允许随应用移出屏幕，不让系统把底板拉回来。
@@ -72,7 +75,7 @@ final class HostPanelController {
         panel.contentView = plate
         panel.onRightMouseDown = { [weak controller] in controller?.reorderNow() }
         panel.isBacking = { [weak controller] in controller?.mode == .stitched }
-        panel.onButtonReleased = { [weak controller] in controller?.reorderNow() }
+        panel.onPress = { [weak controller] in controller?.reorderNow() }
         rail.onHoverChange = { [weak self] in self?.updateOpening() }
         plate.addSubview(rail)
         plate.addSubview(welcome)
@@ -180,7 +183,6 @@ final class HostPanelController {
                 }
             }
         case .standalone:
-            panel.level = .normal
             let size = NSSize(
                 width: Metrics.railWidth + Metrics.standaloneContentSize.width,
                 height: Metrics.standaloneContentSize.height
@@ -207,8 +209,6 @@ final class HostPanelController {
     func order(below windowNumber: Int) {
         // 应用可能在另一个桌面空间：先移出再排序，底板才会出现在当前空间。
         if panel.isVisible, !panel.isOnActiveSpace { panel.orderOut(nil) }
-        // 按住图标时仍有上一窗口的排序回调，等松开并确认可见窗口后再恢复层级。
-        if panel.level != .normal, NSEvent.pressedMouseButtons & 1 == 0 { panel.level = .normal }
         panel.order(.below, relativeTo: windowNumber)
     }
 

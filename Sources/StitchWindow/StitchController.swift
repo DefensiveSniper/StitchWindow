@@ -346,8 +346,6 @@ final class StitchController {
     }
 
     func activate(_ id: String) {
-        // 按下侧栏时底板暂时降层。合组或重开窗口期间也要及时恢复，系统才能识别同组成员。
-        if stageEnabled, delegate?.stitchPanel.level != .normal { reorderNow() }
         // 重复点击立即检查新窗口，沿用已经发出的开窗请求。
         if pendingWindow?.id == id { return scan() }
         // 自动合组期间只保留最后一次选择，结束后由扫描接续切换。
@@ -768,7 +766,7 @@ final class StitchController {
     /// 退出调度中心可能沿用原前台进程。按已合组的窗口编号恢复，保持后台成员隐藏。
     private func restoreStageIfNeeded(_ snapshot: AppSnapshot, shown: StageGrouper.Presentation,
                                       host: NSPanel, front: pid_t?) -> Bool {
-        guard stageEnabled, mode == .stitched, host.isVisible, host.level == .normal,
+        guard stageEnabled, mode == .stitched, host.isVisible,
               NSApp.keyWindow == nil, NSEvent.pressedMouseButtons == 0,
               let number = grouped[snapshot.pid],
               shown.isSplit(clientPID: snapshot.pid, hostID: host.windowNumber, front: front, grouped: grouped),
