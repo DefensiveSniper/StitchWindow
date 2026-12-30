@@ -132,6 +132,7 @@ final class HostPanelController {
     private func present(from cell: RailCell, make: (_ onClose: @escaping () -> Void) -> GrowthPanel) {
         guard growth == nil, panel.isVisible, !controller.isGrouping else { return }
         rail.hideNames()
+        controller.bringForward()
         let opened = make { [weak self] in
             self?.rail.setHidden(false, cell)
             self?.growth = nil
@@ -282,6 +283,7 @@ final class BackplateView: PlateView {
         // 以按下事件的抓取点为准，主线程忙时指针可能已经移开。
         grabOffset = event.locationInWindow
         controller.beginHostDrag()
+        controller.bringForward()
     }
 
     override func mouseDragged(with event: NSEvent) {

@@ -512,6 +512,8 @@ protocol RailSource: AnyObject {
     func quit(_ id: String)
     func releaseToDesktop(_ id: String, at point: CGPoint)
     func reorderNow()
+    /// 底板被别的窗口盖住时先来到最前，再执行 `next`。
+    func bringForward(then next: @escaping () -> Void)
 }
 
 extension StitchController: RailSource {
@@ -553,10 +555,12 @@ final class RailView: PlateView {
 
         logo.onClick = { [weak self] in
             guard let self, !self.popupMenu.wasDismissed(for: self.logo, by: self.logo.pressedAt) else { return }
-            self.delegate?.railShowMenu()
+            self.controller.bringForward { [weak self] in self?.delegate?.railShowMenu() }
         }
         add.onClick = { [weak self] in self?.delegate?.railShowApps() }
-        settings.onClick = { [weak self] in self?.delegate?.railShowSettings() }
+        settings.onClick = { [weak self] in
+            self?.controller.bringForward { [weak self] in self?.delegate?.railShowSettings() }
+        }
     }
 
     @available(*, unavailable)
@@ -648,7 +652,10 @@ final class RailView: PlateView {
 
     override func rightMouseDown(with event: NSEvent) {
         hideNames()
-        popupMenu.open(delegate?.railMenuItems(for: nil) ?? [], name: nil, for: nil, palette: palette)
+        controller.bringForward { [weak self] in
+            guard let self else { return }
+            popupMenu.open(delegate?.railMenuItems(for: nil) ?? [], name: nil, for: nil, palette: palette)
+        }
     }
 
     override func mouseDragged(with event: NSEvent) { superview?.mouseDragged(with: event) }
@@ -760,7 +767,9 @@ final class RailView: PlateView {
         showName(cell)
         let id = app.id
         cell.onClick = { [weak self] in self?.controller.press(id) }
-        cell.onMenu = { [weak self] in self?.openMenu(for: $0) }
+        cell.onMenu = { [weak self] cell in
+            self?.controller.bringForward { [weak self, weak cell] in if let cell { self?.openMenu(for: cell) } }
+        }
         cell.onDrag = { [weak self] cell, event in self?.dragged(cell, event) }
         cell.onDrop = { [weak self] cell, event in self?.dropped(cell, event) }
         cell.setFrameSize(NSSize(width: bounds.width, height: AppCell.height))

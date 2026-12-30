@@ -394,6 +394,7 @@ extension PracticeController: RailSource {
     /// 练习不涉及系统的窗口列表。
     var stageEnabled: Bool { false }
     func reorderNow() {}
+    func bringForward(then next: @escaping () -> Void) { next() }
 
     func icon(for app: HostedApp) -> NSImage { PracticeApp(rawValue: app.id)?.icon ?? NSImage() }
 

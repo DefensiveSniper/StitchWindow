@@ -96,6 +96,8 @@ final class StitchController {
     }
     private var lastMove: TimeInterval = 0
     private var lastRaise: TimeInterval = 0
+    /// 底板和应用来到最前后要做的事。
+    private var afterForward: (() -> Void)?
     private var visibilityChecks = 0
     /// 只有主动请求的应用才需要移交焦点，外部切换只跟随系统前台。
     private var requestedID: String? {
@@ -1090,7 +1092,12 @@ final class StitchController {
                 // 移来后第一次使用，从 Dock 打开也归到这个窗口。
                 self.activate(id)
             } else if self.snapshots[id]?.window == nil { self.scan() }
-            else if id == self.activeID, self.requestedID == nil { self.orderHost() }
+            else if id == self.activeID, self.requestedID == nil {
+                // 按住底板拖动时，定期检查会等到松手，先排好这一次。
+                if !self.stageEnabled { self.reorderNow() }
+                self.orderHost()
+                self.finishForward()
+            }
             else { self.syncFrontmost() }
         }
     }
@@ -1143,6 +1150,30 @@ final class StitchController {
     }
 
     func reorder() { orderHost() }
+
+    /// 用户点了侧栏空白处或其中的按钮。底板被别的窗口盖住时，和当前应用一起来到最前。
+    /// 不算切换应用，按住后可以接着拖动。台前调度自己管理整组的前后。
+    func bringForward() { bringForward {} }
+
+    /// 来到最前之后再执行 `next`，不需要时立即执行。菜单会在别的应用取得前台时收起，设置窗口也要取得前台，都不能和这里争抢。
+    func bringForward(then next: @escaping () -> Void) {
+        guard !stageEnabled, mode == .stitched, !isGrouping, !isSwitching, let activeID, let snapshot = snapshots[activeID],
+              let window = snapshot.window?.ref, let app = NSRunningApplication(processIdentifier: snapshot.pid),
+              NSWorkspace.shared.frontmostApplication?.processIdentifier != snapshot.pid else { return next() }
+        afterForward = next
+        // 应用有几扇窗口时，激活只会带出它最近用过的一扇。
+        lastRaise = ProcessInfo.processInfo.systemUptime
+        actionQueue.async { AX.raise(window.element) }
+        _ = requestActivation(of: app)
+        // 系统没有把前台交给应用时，点击仍要生效。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.finishForward() }
+    }
+
+    private func finishForward() {
+        let next = afterForward
+        afterForward = nil
+        next?()
+    }
 
     /// 用户点了缩略图里的底板时，把里面的应用也带出来。
     func becameActive() {
@@ -1663,6 +1694,8 @@ final class StitchController {
         guard isDraggingHost else { return }
         hostDrag = nil
         actionQueue.async { [follow] in follow.boost() }
+        // 松手时系统还会调整一次底板的前后，不等定期检查。
+        if !stageEnabled { orderHost() }
     }
 
     func screensChanged() {
