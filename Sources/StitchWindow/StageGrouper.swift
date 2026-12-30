@@ -57,26 +57,30 @@ enum StageGrouper {
 
     struct Presentation {
         let client: Int?
+        /// 同一位置最靠前的窗口。应用自己换了窗口时与 `client` 不同。
+        let top: Int?
         let host: Bool
 
         /// 缩略图中只能有原组成员。切换到隐藏的应用时，底板可能还和上一窗口在一起。
-        @MainActor func isSplit(clientPID: pid_t, hostID: Int, front: pid_t?, grouped: [pid_t: Int]) -> Bool {
+        @MainActor func isSplit(clientPID: pid_t, hostID: Int, front: pid_t?, grouped: [pid_t: Int], own: Set<Int>, scope: Set<Int>) -> Bool {
             guard let clientID = grouped[clientPID] else { return false }
             if host, client == nil, front == getpid() {
-                return Strip()?.button(for: clientID, within: [clientID]) != nil
+                return Strip()?.button(for: clientID, within: own.union([clientID])) != nil
             }
             if !host, client == clientID, front == clientPID {
-                return Strip()?.button(for: hostID, within: Set(grouped.values).union([hostID])) != nil
+                return Strip()?.button(for: hostID, within: scope.union([hostID])) != nil
             }
             return false
         }
     }
 
     /// 在同一份系统窗口列表中核对底板与应用，排除调度中心缩放后的预览。
-    static func presentation(pid: pid_t, frame: CGRect, host: NSPanel) -> Presentation {
+    static func presentation(pid: pid_t, number: Int?, frame: CGRect, host: NSPanel) -> Presentation {
         let list = windows()
-        let client = list.first { $0.pid == pid && $0.frame.isClose(to: frame, within: 4) }
-        return Presentation(client: client?.id, host: onStage(host, in: list))
+        // 同一应用的几扇窗口叠在同一位置，刚切换时最前面的可能还是上一扇，先按编号找。
+        let matches = list.filter { $0.pid == pid && $0.frame.isClose(to: frame, within: 4) }
+        let client = matches.first { $0.id == number } ?? matches.first
+        return Presentation(client: client?.id, top: matches.first?.id, host: onStage(host, in: list))
     }
 
     /// 底板在台前时按原尺寸核对同台成员。切到别组时保留最近确认过的记录。
@@ -207,7 +211,7 @@ enum StageGrouper {
     }
 
     /// 缩略图只露出组内靠前的窗口。动画期间重新选择可操作的成员，按整组进度计时。
-    static func join(_ members: [Member], host: NSPanel, permitted: Set<Int>, restoring: Bool,
+    static func join(_ members: [Member], host: NSPanel, permitted: Set<Int>, own: Set<Int>, restoring: Bool,
                      preserving other: Member?) async {
         for item in members where !restoring {
             guard !Task.isCancelled, enabled else { return }
@@ -243,7 +247,7 @@ enum StageGrouper {
                 if stable == 3 { return }
                 if !pending.isEmpty, cooldown == 0, !restoring || NSApp.isActive,
                    await joinNext(pending.map { ($0.id, $0.app.processIdentifier) },
-                                  in: list, previous: previous, permitted: restoring ? Set(pending.map(\.id)) : permitted) {
+                                  in: list, previous: previous, permitted: restoring ? own : permitted) {
                     cooldown = 10
                 }
             } else {

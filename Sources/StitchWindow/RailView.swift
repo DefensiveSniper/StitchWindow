@@ -169,6 +169,7 @@ final class AppCell: RailCell {
     private let iconLayer = CALayer()
     private let ring = CAShapeLayer()
     private let badge = CALayer()
+    private let dots = CALayer()
     fileprivate private(set) var pressLocation: NSPoint?
     private var isDragging = false
 
@@ -183,13 +184,14 @@ final class AppCell: RailCell {
         tile.addSublayer(ring)
         tile.addSublayer(iconLayer)
         tile.addSublayer(badge)
+        tile.addSublayer(dots)
     }
 
     func update(_ app: HostedApp, icon: NSImage) {
         self.app = app
         self.icon = icon
-        let label = app.badge.map { "\(app.name)，\($0) 条未读" } ?? app.name
-        setAccessibilityLabel(label)
+        let details = [app.badge.map { "\($0) 条未读" }, app.windows.count > 1 ? "\(app.windows.count) 个窗口" : nil]
+        setAccessibilityLabel(([app.name] + details.compactMap { $0 }).joined(separator: "，"))
         withoutAnimation(updateTile)
     }
 
@@ -201,12 +203,34 @@ final class AppCell: RailCell {
         ring.contentsScale = contentScale
         ring.strokeColor = palette.accent.cgColor
         ring.isHidden = !isActive
+        updateDots()
         badge.isHidden = app.badge == nil
         guard let count = app.badge else { return }
         let image = Self.badgeImage(count)
         badge.contentsScale = contentScale
         badge.frame = CGRect(origin: CGPoint(x: 50 - image.size.width, y: 0), size: image.size)
         badge.contents = image.layerContents(forContentsScale: contentScale)
+    }
+
+    /// 图标右侧的圆点，一点代表一扇窗口，亮的是正在使用的那扇。
+    private func updateDots() {
+        dots.sublayers = nil
+        guard app.windows.count > 1 else { return }
+        // 放不下时只画前几点，完整的列表在悬停时显示。
+        let shown = app.windows.prefix(6)
+        let step: CGFloat = 7
+        let top = tile.bounds.midY - CGFloat(shown.count - 1) * step / 2
+        // 当前窗口排在后面没画出来时，由最后一点代表。
+        let current = app.windows.firstIndex { $0.id == app.currentWindow }.map { min($0, shown.count - 1) }
+        for index in shown.indices {
+            let isCurrent = index == current
+            let dot = CALayer()
+            let size: CGFloat = isCurrent ? 4 : 3
+            dot.frame = CGRect(x: 53.5 - size / 2, y: top + CGFloat(index) * step - size / 2, width: size, height: size)
+            dot.cornerRadius = size / 2
+            dot.backgroundColor = (isCurrent ? palette.accent : palette.secondaryText.withAlphaComponent(0.55)).cgColor
+            dots.addSublayer(dot)
+        }
     }
 
     private static func badgeImage(_ text: String) -> NSImage {
@@ -422,6 +446,9 @@ protocol RailSource: AnyObject {
     func icon(for app: HostedApp) -> NSImage
     func add(_ url: URL, opening: Bool)
     func activate(_ id: String)
+    /// 点击图标。应用已在使用时换到它的下一扇窗口。
+    func press(_ id: String)
+    func activate(_ id: String, window: Int)
     func move(_ id: String, to index: Int)
     func remove(_ id: String)
     func releaseToDesktop(_ id: String, at point: CGPoint)
@@ -479,15 +506,36 @@ final class RailView: PlateView {
     override func scrollWheel(with event: NSEvent) { scroll.scrollWheel(with: event) }
 
     let nameTag = NameTag()
+    let windowList = WindowList()
     /// 拖入引导期间由引导显示提示，不再显示名称。
-    var showsNames = true { didSet { if !showsNames { nameTag.hide() } } }
+    var showsNames = true { didSet { if !showsNames { hideNames() } } }
 
     private func showName(_ cell: RailCell) {
         cell.onHover = { [weak self] cell, isHovering in
             guard let self else { return }
-            if isHovering, self.drag == nil, self.showsNames { self.nameTag.show(cell.name, for: cell, palette: self.palette) }
-            else { self.nameTag.hide(for: cell) }
+            if isHovering, self.drag == nil, self.showsNames {
+                self.presentName(of: cell)
+            } else {
+                self.nameTag.hide(for: cell)
+                self.windowList.hide(for: cell)
+            }
         }
+    }
+
+    private func presentName(of cell: RailCell) {
+        if let app = (cell as? AppCell)?.app, app.windows.count > 1 {
+            nameTag.hide()
+            windowList.show(app, for: cell, palette: palette) { [weak self] in self?.controller.activate(app.id, window: $0) }
+        } else {
+            windowList.close()
+            nameTag.show(cell.name, for: cell, palette: palette)
+        }
+    }
+
+    /// 菜单、面板弹出或开始拖动时，立即让出位置。
+    func hideNames() {
+        nameTag.hide()
+        windowList.close()
     }
 
     /// 指针是否在侧栏上。
@@ -531,7 +579,10 @@ final class RailView: PlateView {
             cell.palette = palette
             if !controller.isGrouping { cell.isHidden = false }
             cell.isActive = app.id == controller.activeID
+            let isChanged = cell.app.windows != app.windows || cell.app.currentWindow != app.currentWindow
             cell.update(app, icon: controller.icon(for: app))
+            // 列表开着时换了窗口、改了标题或只剩一扇，跟着更新。
+            if isChanged, windowList.isShown(for: cell) { presentName(of: cell) }
             return cell
         }
         reusable.values.forEach { $0.removeFromSuperview() }
@@ -615,7 +666,7 @@ final class RailView: PlateView {
         let cell = AppCell(app: app)
         showName(cell)
         let id = app.id
-        cell.onClick = { [weak self] in self?.controller.activate(id) }
+        cell.onClick = { [weak self] in self?.controller.press(id) }
         cell.makeMenu = { [weak self] in self?.menu(for: id) ?? NSMenu() }
         cell.onDrag = { [weak self] cell, event in self?.dragged(cell, event) }
         cell.onDrop = { [weak self] cell, event in self?.dropped(cell, event) }
@@ -737,7 +788,7 @@ final class RailView: PlateView {
             let preview = RailDragPreview(image: controller.icon(for: cell.app), palette: palette, stage: controller.stageEnabled)
             drag = Drag(cell: cell, plan: DragReorder(source: index, count: cells.count), grab: grab, preview: preview)
             cell.tile.isHidden = true
-            nameTag.hide()
+            hideNames()
             onDragChange?()
             clock.start()
         }
@@ -823,6 +874,16 @@ final class RailView: PlateView {
 
     private func menu(for id: String) -> NSMenu {
         let menu = NSMenu()
+        windowList.close()
+        if let app = controller.apps.first(where: { $0.id == id }), app.windows.count > 1 {
+            for window in app.windows {
+                let title = window.title.isEmpty ? app.name : window.title
+                menu.addItem(ActionItem(title.count > 40 ? title.prefix(40) + "…" : title, isOn: window.id == app.currentWindow) { [weak self] in
+                    self?.controller.activate(id, window: window.id)
+                })
+            }
+            menu.addItem(.separator())
+        }
         menu.addItem(ActionItem("切换到此应用") { [weak self] in self?.controller.activate(id) })
         menu.addItem(ActionItem("移到首位") { [weak self] in self?.controller.move(id, to: 0) })
         menu.addItem(.separator())

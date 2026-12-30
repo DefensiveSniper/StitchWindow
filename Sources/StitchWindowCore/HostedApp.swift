@@ -16,6 +16,18 @@ public struct HostedAppEntry: Codable, Equatable, Sendable {
     }
 }
 
+/// 应用的一扇窗口。标题只用于显示，不写入配置。
+public struct HostedWindow: Identifiable, Equatable, Sendable {
+    /// 系统窗口编号。
+    public let id: Int
+    public let title: String
+
+    public init(id: Int, title: String) {
+        self.id = id
+        self.title = title
+    }
+}
+
 /// 侧栏中的一个应用及其当前状态。
 public struct HostedApp: Identifiable, Equatable, Sendable {
     public var entry: HostedAppEntry
@@ -24,6 +36,12 @@ public struct HostedApp: Identifiable, Equatable, Sendable {
     public var pid: Int32?
     /// Dock 提供的即时角标，随应用状态更新。
     public var badge: String?
+    /// 可以切换的窗口。系统按前后顺序给出，每次切换都会变，这里按编号从早到晚排列。
+    public var windows: [HostedWindow] = [] {
+        didSet { windows.sort { $0.id < $1.id } }
+    }
+    /// 正在使用的窗口。
+    public var currentWindow: Int?
 
     public var id: String { entry.bundleID }
 
@@ -31,6 +49,13 @@ public struct HostedApp: Identifiable, Equatable, Sendable {
         self.entry = entry
         self.name = name
         self.pid = pid
+    }
+
+    /// 再次点击时轮换到的窗口，只有一扇时没有。
+    public var nextWindow: Int? {
+        guard windows.count > 1 else { return nil }
+        let next = windows.firstIndex { $0.id == currentWindow }.map { ($0 + 1) % windows.count } ?? 0
+        return windows[next].id
     }
 
     /// 保留 Dock 的数字和上限标记，避免把进度等状态文字误标成消息数。

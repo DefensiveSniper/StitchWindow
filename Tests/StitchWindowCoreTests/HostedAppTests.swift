@@ -23,6 +23,27 @@ final class HostedAppTests: XCTestCase {
         XCTAssertEqual(apps.map(\.id), ["b", "a", "c"])
     }
 
+    /// 系统给出的顺序随前后层级变化，轮换要能走遍每一扇再回到开头。
+    func testWindowsRotateInStableOrder() {
+        var item = app("a")
+        XCTAssertNil(item.nextWindow)
+        item.windows = [HostedWindow(id: 30, title: "三")]
+        item.currentWindow = 30
+        XCTAssertNil(item.nextWindow)
+        var visited: [Int] = []
+        for _ in 0..<4 {
+            // 当前窗口总在系统列表最前。
+            let current = item.currentWindow!
+            item.windows = ([current] + [30, 20, 10].filter { $0 != current }).map { HostedWindow(id: $0, title: "") }
+            item.currentWindow = item.nextWindow
+            visited.append(item.currentWindow!)
+        }
+        XCTAssertEqual(visited, [10, 20, 30, 10])
+        XCTAssertEqual(item.windows.map(\.id), [10, 20, 30])
+        item.currentWindow = 99
+        XCTAssertEqual(item.nextWindow, 10)
+    }
+
     private func app(_ id: String) -> HostedApp {
         HostedApp(entry: HostedAppEntry(bundleID: id, path: "/\(id).app"), name: id)
     }

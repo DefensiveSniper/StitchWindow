@@ -7,6 +7,13 @@ struct AppSnapshot: Sendable {
     let bundleID: String
     let pid: pid_t
     let window: AppWindow?
+    /// 这个应用所有可以切换的窗口，包含 `window`。
+    var windows: [AppWindow] = []
+
+    func choosing(_ number: Int) -> AppSnapshot? {
+        guard let window = windows.first(where: { $0.number == number }) else { return nil }
+        return AppSnapshot(bundleID: bundleID, pid: pid, window: window, windows: windows)
+    }
 }
 
 struct AppWindow: Sendable {
@@ -14,6 +21,8 @@ struct AppWindow: Sendable {
     let frame: CGRect
     let isMinimized: Bool
     let number: Int?
+    /// 只在应用有多扇窗口时读取。
+    var title = ""
     let minimizeButton: AXRef?
     let isSingleStandardWindow: Bool
 
@@ -43,7 +52,7 @@ enum AppScanner {
 
     /// 包含跨进程调用，应在后台队列执行。
     static func snapshots(of targets: [Target]) -> [AppSnapshot] {
-        targets.map { AppSnapshot(bundleID: $0.bundleID, pid: $0.pid, window: window(of: $0)) }
+        targets.map(snapshot)
     }
 
     /// 按应用标识匹配，避免同名应用或路径别名导致角标错位。
@@ -79,16 +88,42 @@ enum AppScanner {
         }
     }
 
-    private static func window(of target: Target) -> AppWindow? {
+    /// 对话框类型的窗口只有主窗口能通过 `isHostable`，切到同应用的另一扇后它就不再是主窗口，仍要留在列表里。
+    private static func isListable(_ element: AXUIElement) -> Bool {
+        isHostable(element) || (AX.string(element, kAXSubroleAttribute) == kAXDialogSubrole
+            && !AX.bool(element, kAXModalAttribute)
+            && AX.value(element, kAXMinimizeButtonAttribute) != nil && isResizable(element))
+    }
+
+    private static func snapshot(of target: Target) -> AppSnapshot {
         let app = AX.application(target.pid)
-        let windows = AX.elements(app, kAXWindowsAttribute).filter(isHostable)
+        let listed = AX.elements(app, kAXWindowsAttribute).filter(isListable)
+        let window = chosenWindow(of: target, app: app, listed: listed)
+        let others = listed.filter { element in window.map { !CFEqual($0.ref.element, element) } ?? true }
+            .compactMap { describe($0, isSingle: false) }.filter { $0.number != nil }
+        var all = [window].compactMap { $0 } + others
+        if all.count > 1 {
+            for index in all.indices { all[index].title = AX.string(all[index].ref.element, kAXTitleAttribute) ?? "" }
+        }
+        return AppSnapshot(bundleID: target.bundleID, pid: target.pid, window: window, windows: all)
+    }
+
+    private static func chosenWindow(of target: Target, app: AXUIElement, listed: [AXUIElement]) -> AppWindow? {
+        let windows = listed.filter(isHostable)
         let main = AX.value(app, kAXMainWindowAttribute)
-        let chosen = windows.first { element in target.current.map { CFEqual($0.element, element) } ?? false }
+        let chosen = listed.first { element in target.current.map { CFEqual($0.element, element) } ?? false }
             ?? windows.first { element in main.map { CFEqual($0, element) } ?? false }
             ?? windows.first
             // 应用被隐藏时窗口列表为空，但之前取得的窗口仍可读写。
             ?? target.current?.element
-        guard let element = chosen, let frame = AX.frame(element) else { return nil }
+        guard let element = chosen else { return nil }
+        // 状态栏面板也会出现在 AXWindows 中，只有其他可托管窗口会与主窗口争用分组。
+        return describe(element, isSingle: windows.count == 1 && CFEqual(windows[0], element)
+            && AX.string(element, kAXSubroleAttribute) == kAXStandardWindowSubrole)
+    }
+
+    private static func describe(_ element: AXUIElement, isSingle: Bool) -> AppWindow? {
+        guard let frame = AX.frame(element) else { return nil }
         // 固定尺寸的小窗无法容纳拼接布局，避免登录提示等窗口被反复放大。
         guard (frame.width >= Metrics.minClient.width && frame.height >= Metrics.minClient.height)
             || isResizable(element) else { return nil }
@@ -99,9 +134,7 @@ enum AppScanner {
             isMinimized: AX.bool(element, kAXMinimizedAttribute),
             number: AX.windowID(element),
             minimizeButton: AX.element(element, kAXMinimizeButtonAttribute).map(AXRef.init),
-            // 状态栏面板也会出现在 AXWindows 中，只有其他可托管窗口会与主窗口争用分组。
-            isSingleStandardWindow: windows.count == 1 && CFEqual(windows[0], element)
-                && AX.string(element, kAXSubroleAttribute) == kAXStandardWindowSubrole
+            isSingleStandardWindow: isSingle
         )
     }
 }

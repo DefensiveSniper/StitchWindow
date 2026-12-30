@@ -412,6 +412,10 @@ extension PracticeController: RailSource {
         complete(.change)
     }
 
+    func press(_ id: String) { activate(id) }
+    /// 练习里的应用都只有一扇窗口。
+    func activate(_ id: String, window: Int) { activate(id) }
+
     func move(_ id: String, to index: Int) {
         apps.move(id: id, to: index)
         reload()

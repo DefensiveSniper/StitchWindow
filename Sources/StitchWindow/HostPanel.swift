@@ -127,7 +127,7 @@ final class HostPanelController {
 
     private func present(from cell: RailCell, make: (_ onClose: @escaping () -> Void) -> GrowthPanel) {
         guard growth == nil, panel.isVisible, !controller.isGrouping else { return }
-        rail.nameTag.hide()
+        rail.hideNames()
         let opened = make { [weak self] in
             self?.rail.setHidden(false, cell)
             self?.growth = nil
@@ -153,15 +153,18 @@ final class HostPanelController {
             if serverOrigin == nil {
                 growth?.hostChanged(to: nil)
                 rail.nameTag.hostChanged(to: nil)
+                rail.windowList.close()
             }
             serverOrigin = frame.origin
             return
         }
         welcome.isHidden = mode != .standalone
+        let previous = panel.frame
         defer {
             serverOrigin = nil
             growth?.hostChanged(to: panel.isVisible ? panel.frame : nil)
             rail.nameTag.hostChanged(to: panel.isVisible ? panel.frame : nil)
+            if !panel.isVisible || panel.frame != previous { rail.windowList.close() }
             updateOpening()
         }
         switch mode {
