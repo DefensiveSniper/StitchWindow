@@ -41,13 +41,16 @@ final class StitchWindow {
             let origin = controller.clientOrigin
             controller.handOver(id) { [report] in report(.handedOver(id: id, path: $0.path, origin: origin, hidden: $1)) }
         case .letGo(let id): controller.letGo(id)
+        case .retire: report(.retired(hidden: shutdown(handingOver: true)))
         }
     }
 
     /// 恢复被隐藏的应用并收起底板。之后不能再使用，重新打开时另建一个。
-    func shutdown() {
-        controller.shutdown()
+    @discardableResult
+    func shutdown(handingOver: Bool = false) -> [String] {
+        let hidden = controller.shutdown(handingOver: handingOver)
         host.apply(mode: .hidden, frame: nil, dragging: false)
+        return hidden
     }
 
     func reload() {

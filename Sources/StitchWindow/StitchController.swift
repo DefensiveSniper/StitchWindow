@@ -223,12 +223,23 @@ final class StitchController {
             MainActor.assumeIsolated { self?.reconcileActive() }
         }
         updateStageMode()
-        setMode(!waiting ? .standalone : parked && stageEnabled && parkingFrame != nil ? .parked : .hidden)
+        if waiting {
+            setMode(parked && stageEnabled && parkingFrame != nil ? .parked : .hidden)
+        } else {
+            // 正在使用的应用就在这个窗口里时直接贴上去，中间不显示欢迎页。
+            setMode(isTrusted && frontmostApp != nil ? .hidden : .standalone)
+        }
         scan()
     }
 
-    /// 退出前显示所有由本应用隐藏的应用。
-    func shutdown() {
+    /// 退出前显示所有由本应用隐藏的应用。`handingOver` 时让它们保持隐藏，返回给接替的窗口。
+    @discardableResult
+    func shutdown(handingOver: Bool = false) -> [String] {
+        let hidden = handingOver ? Array(arrivals.union(hiddenByUs.values.map(\.bundleID))) : []
+        if handingOver {
+            hiddenByUs.removeAll()
+            arrivals.removeAll()
+        }
         requestedID = nil
         rememberCurrentSize()
         // 使切换后排队的可见性检查失效，避免退出时把刚恢复的窗口再次隐藏。
@@ -251,12 +262,19 @@ final class StitchController {
         // 系统回调持有监听的地址，对象释放前要先取消登记。
         watcher.watch([])
         save()
+        return hidden
     }
 
     /// 恢复显示一个静默移来的应用。
     private func reveal(_ id: String) {
         guard arrivals.remove(id) != nil else { return }
         NSRunningApplication.runningApplications(withBundleIdentifier: id).forEach { $0.unhide() }
+    }
+
+    /// 正在前台、可以直接显示的应用。
+    private var frontmostApp: HostedApp? {
+        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        return apps.first { $0.id == front && (!didInitialScan || canShow($0)) }
     }
 
     // MARK: - 扫描
@@ -345,9 +363,11 @@ final class StitchController {
         if let pendingWindow {
             // 添加前启动的扫描不包含新选择，等下一轮再决定是否开窗。
             if scanningID == pendingWindow.id { resumeSwitch(pendingWindow) }
-        } else if isFirst, !isWaiting, let first = apps.first(where: canShow) {
+        } else if isFirst, !isWaiting, let first = frontmostApp ?? apps.first(where: canShow) {
             activate(first.id, relayed: isRelayed)
         } else {
+            // 前台应用没有可以贴合的窗口，补上启动时没有显示的欢迎页。
+            if isFirst, !isWaiting, mode == .hidden { setMode(.standalone) }
             reconcileActive()
         }
         if apps != previous || isFirst { delegate?.stitchDidChange() }

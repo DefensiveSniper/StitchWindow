@@ -60,6 +60,14 @@ final class PreferencesTests: XCTestCase {
         }
     }
 
+    func testDockNameIsAValidFileName() {
+        XCTAssertNil(WindowEntry().dockName)
+        XCTAssertEqual(WindowEntry(name: "通讯").dockName, "StitchWindow-通讯")
+        XCTAssertEqual(WindowEntry(name: "A/B: C\u{0}").dockName, "StitchWindow-A:B： C")
+        XCTAssertEqual(WindowEntry(name: "👩‍💻").dockName, "StitchWindow-👩‍💻")
+        XCTAssertLessThanOrEqual(WindowEntry(name: String(repeating: "👨‍👩‍👧‍👦", count: 40)).dockName!.utf8.count, 240)
+    }
+
     func testAnAppBelongsToOnlyOneWindow() throws {
         func windows(_ first: [String], _ others: [String]...) throws -> [[String]] {
             func list(_ ids: [String]) -> String {

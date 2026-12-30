@@ -9,7 +9,7 @@ final class WindowLinkTests: XCTestCase {
         let messages: [WindowCommand] = [
             .start(entry, waiting: true, origin: CGPoint(x: -10, y: 20), hidden: ["a"], parked: true), .start(WindowEntry(), waiting: false, origin: nil, hidden: [], parked: false),
             .update(theme: .dark, others: [WindowSummary(id: 2, title: "微信、QQ", apps: ["a", "b"])]),
-            .show, .press(position: 3), .receive(path: "/b.app", hidden: true, opening: false), .handOver(id: "a"), .letGo(id: "a")
+            .show, .press(position: 3), .receive(path: "/b.app", hidden: true, opening: false), .handOver(id: "a"), .letGo(id: "a"), .retire
         ]
         let data = try messages.map(WindowLink.encode).reduce(Data(), +)
         for size in [1, 7, data.count] {

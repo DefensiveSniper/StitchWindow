@@ -18,6 +18,17 @@ public struct WindowEntry: Equatable, Sendable {
         self.name = name.flatMap(Self.tidied)
     }
 
+    /// Dock 图标的名称，没有起名时为空。它会用作文件名，要去掉路径里不能用的字符。
+    public var dockName: String? {
+        guard let name else { return nil }
+        // 文件名里的冒号显示成斜杠，斜杠不能出现在文件名里。
+        let safe = name.replacingOccurrences(of: ":", with: "：").replacingOccurrences(of: "/", with: ":")
+        var file = "StitchWindow-" + String(safe.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) || $0 == "\u{200D}" })
+        // 文件名最长 255 字节，一个表情可能占二十多个字节。
+        while file.utf8.count > 240 { file.removeLast() }
+        return file
+    }
+
     /// 名称只占一行，太长的部分在菜单里也显示不下。只有空白时等于没有名称。
     private static func tidied(_ name: String) -> String? {
         let words = name.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }

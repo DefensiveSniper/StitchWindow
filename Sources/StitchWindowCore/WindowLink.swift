@@ -31,6 +31,8 @@ public enum WindowCommand: Codable, Equatable, Sendable {
     case handOver(id: String)
     /// 应用已经被系统放进另一个窗口的分组，直接放手。
     case letGo(id: String)
+    /// 换一个进程接着显示这个窗口。收起底板，隐藏的应用保持隐藏，以 `retired` 回应。
+    case retire
 }
 
 /// 窗口告诉主进程的事情。
@@ -45,6 +47,8 @@ public enum WindowReport: Codable, Equatable, Sendable {
     case claim(id: String, dropped: Bool)
     /// `hidden` 表示应用由原窗口隐藏着，接手的一方负责恢复显示。
     case handedOver(id: String, path: String, origin: CGPoint?, hidden: Bool)
+    /// 已经收起，`hidden` 里的应用由接替的窗口负责恢复显示。
+    case retired(hidden: [String])
     /// 用户关掉了窗口里唯一的应用。
     case emptied
     case showSettings

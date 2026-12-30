@@ -1,7 +1,7 @@
 import AppKit
 import StitchWindowCore
 
-/// 主进程对全部窗口的管理。第一个窗口就在主进程里，其余各由一个子进程显示。
+/// 主进程对全部窗口的管理。第一个窗口没有起名时就在主进程里，其余各由一个子进程显示。
 @MainActor
 final class StitchWindows {
     private final class Seat {
@@ -9,6 +9,8 @@ final class StitchWindows {
         var entry: WindowEntry
         /// 为空时是主进程自己的窗口，或窗口已经退出，只留着分组。
         var process: WindowProcess?
+        /// 正在换一个进程显示，其中是仍隐藏着的应用。
+        var handover: [String]?
 
         init(id: Int, entry: WindowEntry) {
             self.id = id
@@ -16,6 +18,8 @@ final class StitchWindows {
         }
 
         var ids: [String] { entry.hostedApps.map(\.bundleID) }
+        /// 主进程的 Dock 图标只能叫 StitchWindow，起了名的窗口要由子进程显示。
+        var isLocal: Bool { id == 0 && entry.name == nil }
     }
 
     let settings: AppSettings
@@ -41,7 +45,8 @@ final class StitchWindows {
         seats = settings.preferences.windows.enumerated().map { Seat(id: $0.offset, entry: $0.element) }
         nextID = seats.count
         current = seats[0]
-        local = makeLocal()
+        if seats[0].isLocal { local = makeLocal() }
+        DockName.reset(in: settings.windowsFolder)
         settings.onShortcut = { [weak self] in
             if let self { self.send(.press(position: $0), to: self.current) }
         }
@@ -55,7 +60,7 @@ final class StitchWindows {
     }
 
     /// 窗口正在运行。退出的窗口仍在 `seats` 里，可以从菜单栏重新打开。
-    private func isOpen(_ seat: Seat) -> Bool { seat.id == 0 ? local != nil : seat.process != nil }
+    private func isOpen(_ seat: Seat) -> Bool { seat.process != nil || (seat.id == 0 && local != nil) }
     private func hasOthersOpen(than seat: Seat) -> Bool { seats.contains { $0 !== seat && isOpen($0) } }
     var openCount: Int { seats.filter(isOpen).count }
 
@@ -67,7 +72,12 @@ final class StitchWindows {
     func start() {
         refresh()
         // 只有第一个窗口在启动时取得前台，其他窗口等用户切到其中的应用时再出现，避免启动时来回跳动。
-        local?.perform(.start(seats[0].entry, waiting: false, origin: nil, hidden: [], parked: false), relayed: false)
+        if let local {
+            local.perform(.start(seats[0].entry, waiting: false, origin: nil, hidden: [], parked: false), relayed: false)
+        } else {
+            NSApp.setActivationPolicy(.accessory)
+            launch(seats[0], waiting: false)
+        }
         for seat in seats.dropFirst() { launch(seat, waiting: true) }
     }
 
@@ -86,15 +96,17 @@ final class StitchWindows {
         for seat in seats {
             let others = all.filter { $0.id != seat.id && !(($0.id == 0) && $0.apps.isEmpty) }
             let update = WindowCommand.update(theme: settings.preferences.theme, others: others)
-            if seat.id == 0 { local?.perform(update, relayed: false) } else { seat.process?.send(update) }
+            deliver(update, to: seat)
         }
     }
 
     // MARK: - 与窗口往来
 
-    private func launch(_ seat: Seat, waiting: Bool, origin: CGPoint? = nil, hidden: [String] = [], parked: Bool = false) {
+    private func launch(
+        _ seat: Seat, waiting: Bool, origin: CGPoint? = nil, hidden: [String] = [], parked: Bool = false, replacing: Bool = false
+    ) {
         guard !isOpen(seat) else { return }
-        guard seat.id != 0 else {
+        if seat.isLocal, !replacing {
             NSApp.setActivationPolicy(.regular)
             local = makeLocal()
             refresh()
@@ -102,15 +114,21 @@ final class StitchWindows {
             return
         }
         do {
-            seat.process = try WindowProcess(
+            // 窗口关闭或换了进程以后，原进程的消息不再有效。
+            weak var opened: WindowProcess?
+            let process = try WindowProcess(
+                executable: DockName.executable(for: seat.entry, id: seat.id, in: settings.windowsFolder),
                 onReport: { [weak self, weak seat] in
-                    if let self, let seat { self.handle($0, from: seat) }
+                    if let self, let seat, let opened, seat.process === opened { self.handle($0, from: seat) }
                 },
                 onExit: { [weak self, weak seat] crashed in
-                    if let self, let seat { self.exited(seat, crashed: crashed) }
+                    if let self, let seat, let opened, seat.process === opened { self.exited(seat, crashed: crashed) }
                 }
             )
+            opened = process
+            seat.process = process
         } catch {
+            hidden.forEach(Self.reveal)
             return settings.onNotice("无法打开窗口：\(error.localizedDescription)")
         }
         seat.process?.send(.start(seat.entry, waiting: waiting, origin: origin, hidden: hidden, parked: parked))
@@ -120,7 +138,17 @@ final class StitchWindows {
     private func send(_ command: WindowCommand, to seat: Seat) {
         // 启动后会自己来到前台，不需要再发「显示」。
         guard isOpen(seat) else { return launch(seat, waiting: false) }
-        if seat.id == 0 { local?.perform(command, relayed: false) } else { seat.process?.send(command) }
+        deliver(command, to: seat)
+    }
+
+    /// 只送给正在运行的窗口。
+    private func deliver(_ command: WindowCommand, to seat: Seat) {
+        if let process = seat.process { process.send(command) } else if seat.id == 0 { local?.perform(command, relayed: false) }
+    }
+
+    /// 恢复显示没有窗口接手的应用。
+    private static func reveal(_ id: String) {
+        NSRunningApplication.runningApplications(withBundleIdentifier: id).forEach { $0.unhide() }
     }
 
     private func handle(_ report: WindowReport, from seat: Seat) {
@@ -128,6 +156,7 @@ final class StitchWindows {
         case .changed(let entry):
             guard seats.contains(where: { $0 === seat }), seat.entry != entry else { return }
             let isEmptied = entry.hostedApps.isEmpty && !seat.entry.hostedApps.isEmpty
+            let isRenamed = entry.dockName != seat.entry.dockName
             seat.entry = entry
             save()
             refresh()
@@ -138,6 +167,11 @@ final class StitchWindows {
                     if seat.entry.hostedApps.isEmpty { self?.closeEmptied(seat) }
                 }
             }
+            // 窗口可能还在处理这次点击，等它完成再换进程。
+            if isRenamed { DispatchQueue.main.async { [weak self] in self?.replace(seat) } }
+        case .retired(let hidden):
+            seat.handover = hidden
+            seat.process?.finish()
         case .emptied: closeEmptied(seat)
         case .focused:
             guard current !== seat, seats.contains(where: { $0 === seat }) else { return }
@@ -171,6 +205,8 @@ final class StitchWindows {
     func reopen() {
         let first = seats[0]
         send(.show, to: isOpen(first) || !first.entry.hostedApps.isEmpty ? first : current)
+        // 系统把主进程当作要重新打开的应用，会让它的图标回到 Dock。
+        if local == nil { hideDockIcon() }
     }
 
     func open() {
@@ -204,7 +240,7 @@ final class StitchWindows {
         guard isOpen(seat) else { return }
         guard hasOthersOpen(than: seat) else { return NSApp.terminate(nil) }
         // 子进程收拾好以后由 `exited` 接着处理。
-        guard seat.id == 0 else { return seat.process?.finish() ?? () }
+        if let process = seat.process { return process.finish() }
         stopLocal()
         settle(without: seat)
     }
@@ -219,35 +255,62 @@ final class StitchWindows {
     /// 从 Dock 或用 ⌘Q 退出子进程时，也会走到这里。
     private func exited(_ seat: Seat, crashed: Bool) {
         seat.process = nil
-        guard seats.contains(where: { $0 === seat }) else { return }
-        // 空窗口没有可以保留的分组。
-        if seat.entry.hostedApps.isEmpty { seats.removeAll { $0 === seat } }
+        if let hidden = seat.handover {
+            seat.handover = nil
+            return takeOver(seat, hidden: hidden)
+        }
+        // 空窗口没有可以保留的分组。主进程的位置一直留着，下次新建窗口时先用它。
+        if seat.entry.hostedApps.isEmpty {
+            if seat.id == 0 { seat.entry = WindowEntry() } else { seats.removeAll { $0 === seat } }
+        }
         settle(without: seat, crashed: crashed)
     }
 
     /// 关闭窗口会解散分组，里面的应用继续运行。
     private func close(_ seat: Seat) {
-        if seat.id == 0 {
+        if seat.id == 0, seat.process == nil {
             // 最后一个应用正在移出分组时，等它完成。
             if local?.controller.isGrouping == true {
                 return DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.close(seat) }
             }
             stopLocal()
-            // 主进程的位置一直留着，下次新建窗口时先用它。
-            seat.entry = WindowEntry()
         } else {
-            seats.removeAll { $0 === seat }
             seat.process?.finish()
+            seat.process = nil
         }
+        if seat.id == 0 { seat.entry = WindowEntry() } else { seats.removeAll { $0 === seat } }
         settle(without: seat)
     }
 
-    /// 收起主进程的窗口，恢复它隐藏的应用。没有窗口时，主进程也不该在 Dock 里留下图标。
-    private func stopLocal() {
-        guard let window = local else { return }
-        window.shutdown()
+    /// 系统可能绕过本应用改变显示方式，这时直接设成相同的值不起作用。
+    private func hideDockIcon() {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.setActivationPolicy(.accessory)
+    }
+
+    /// 收起主进程的窗口。没有窗口时，主进程也不该在 Dock 里留下图标。
+    @discardableResult
+    private func stopLocal(handingOver: Bool = false) -> [String] {
+        guard let window = local else { return [] }
+        let hidden = window.shutdown(handingOver: handingOver)
         local = nil
         NSApp.setActivationPolicy(.accessory)
+        return hidden
+    }
+
+    /// 进程启动后 Dock 图标的名称就不能再改，改名后换一个进程显示这个窗口。
+    private func replace(_ seat: Seat) {
+        guard isOpen(seat), seats.contains(where: { $0 === seat }) else { return }
+        if let process = seat.process { return process.send(.retire) }
+        takeOver(seat, hidden: stopLocal(handingOver: true))
+    }
+
+    /// 正在使用的应用仍在前台，新的窗口直接贴上去，不切换应用。
+    ///
+    /// 清空名称后也不搬回主进程。主进程的图标刚回到 Dock 时，台前调度会重新安排它的窗口，随后的点击会落到桌面上。
+    private func takeOver(_ seat: Seat, hidden: [String]) {
+        launch(seat, waiting: false, hidden: hidden, replacing: true)
+        if !isOpen(seat) { settle(without: seat, crashed: true) }
     }
 
     /// 一个窗口退出或关闭以后，让其余窗口接着工作。
@@ -331,6 +394,33 @@ extension WindowEntry {
     }
 }
 
+/// Dock 用应用包的文件名作为图标名称，没有接口可以修改。
+///
+/// 经过一个改了名的符号链接启动子进程，Dock 就显示链接的名称。运行的仍是同一个应用，签名、权限和更新都不受影响。
+@MainActor
+enum DockName {
+    /// 子进程的可执行文件。没有起名或无法建立链接时直接使用应用自己的。
+    static func executable(for entry: WindowEntry, id: Int, in folder: URL?) -> URL? {
+        let own = Bundle.main.executableURL
+        let app = Bundle.main.bundleURL.resolvingSymlinksInPath()
+        guard let name = entry.dockName, let folder, let own, app.pathExtension == "app" else { return own }
+        // 两个分组可以同名，各用一个文件夹。
+        let place = folder.appending(path: String(id))
+        let link = place.appending(path: name + ".app")
+        do {
+            try? FileManager.default.removeItem(at: place)
+            try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: app)
+        } catch { return own }
+        return link.appending(path: "Contents/MacOS/\(own.lastPathComponent)")
+    }
+
+    /// 清掉上次运行留下的链接。
+    static func reset(in folder: URL?) {
+        if let folder { try? FileManager.default.removeItem(at: folder) }
+    }
+}
+
 /// 显示一个窗口的子进程。消息经标准输入和输出传递，其他应用无法插入，任何一方退出时管道随之关闭。
 @MainActor
 final class WindowProcess {
@@ -341,8 +431,8 @@ final class WindowProcess {
     private let output = Pipe()
     var isRunning: Bool { process.isRunning }
 
-    init(onReport: @escaping (WindowReport) -> Void, onExit: @escaping @MainActor (_ crashed: Bool) -> Void) throws {
-        process.executableURL = Bundle.main.executableURL
+    init(executable: URL?, onReport: @escaping (WindowReport) -> Void, onExit: @escaping @MainActor (_ crashed: Bool) -> Void) throws {
+        process.executableURL = executable
         process.arguments = [Self.argument]
         process.standardInput = input
         process.standardOutput = output

@@ -32,6 +32,9 @@ final class AppSettings {
         preferences.theme = theme
     }
 
+    /// 配置文件旁边的文件夹，放窗口进程的入口。
+    var windowsFolder: URL? { file?.url.deletingLastPathComponent().appending(path: "Windows") }
+
     /// 主进程改了外观。
     func follow(theme: Theme) { preferences.theme = theme }
 
