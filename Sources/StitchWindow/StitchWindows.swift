@@ -46,7 +46,7 @@ final class StitchWindows {
         nextID = seats.count
         current = seats[0]
         if seats[0].isLocal { local = makeLocal() }
-        DockName.reset(in: settings.windowsFolder)
+        WindowBundle.reset(in: settings.windowsFolder)
         settings.onShortcut = { [weak self] in self?.perform($0) }
     }
 
@@ -138,12 +138,15 @@ final class StitchWindows {
 
     /// 外观或窗口列表变化后告诉所有窗口。
     func refresh() {
-        let all = seats.map { WindowSummary(id: $0.id, title: $0.entry.title, apps: $0.ids) }
         for seat in seats {
-            let others = all.filter { $0.id != seat.id && !(($0.id == 0) && $0.apps.isEmpty) }
-            let update = WindowCommand.update(theme: settings.preferences.theme, others: others, release: settings.updates.pending)
+            let update = WindowCommand.update(theme: settings.preferences.theme, others: others(than: seat), release: settings.updates.pending)
             deliver(update, to: seat)
         }
+    }
+
+    private func others(than seat: Seat) -> [WindowSummary] {
+        seats.filter { $0 !== seat && !($0.id == 0 && $0.ids.isEmpty) }
+            .map { WindowSummary(id: $0.id, title: $0.entry.title, apps: $0.ids) }
     }
 
     // MARK: - 与窗口往来
@@ -163,7 +166,9 @@ final class StitchWindows {
             // 窗口关闭或换了进程以后，原进程的消息不再有效。
             weak var opened: WindowProcess?
             let process = try WindowProcess(
-                executable: DockName.executable(for: seat.entry, id: seat.id, in: settings.windowsFolder),
+                executable: WindowBundle.executable(
+                    for: seat.entry, id: seat.id, distinct: !others(than: seat).isEmpty, in: settings.windowsFolder
+                ),
                 onReport: { [weak self, weak seat] in
                     if let self, let seat, let opened, seat.process === opened { self.handle($0, from: seat) }
                 },
@@ -441,29 +446,60 @@ extension WindowEntry {
     }
 }
 
-/// Dock 用应用包的文件名作为图标名称，没有接口可以修改。
+/// 窗口进程的入口，一个只有名称和图标的应用包，内容是指向应用自己的链接。
 ///
-/// 经过一个改了名的符号链接启动子进程，Dock 就显示链接的名称。运行的仍是同一个应用，签名、权限和更新都不受影响。
+/// Dock 用应用包的文件名作为图标名称，台前调度的缩略图用应用包的图标，都在进程启动时读取，没有接口可以修改。
+/// 运行的仍是同一个可执行文件，签名、权限和更新都不受影响。
 @MainActor
-enum DockName {
-    /// 子进程的可执行文件。没有起名或无法建立链接时直接使用应用自己的。
-    static func executable(for entry: WindowEntry, id: Int, in folder: URL?) -> URL? {
-        let own = Bundle.main.executableURL
-        let app = Bundle.main.bundleURL.resolvingSymlinksInPath()
-        guard let name = entry.dockName, let folder, let own, app.pathExtension == "app" else { return own }
+enum WindowBundle {
+    /// 应用自己的位置。用户可能从固定在 Dock 里的窗口图标打开，那时 `Bundle.main` 是入口而不是应用。
+    /// 入口会在启动时清掉，要在那之前确定。
+    static let app: URL = {
+        guard let executable = Bundle.main.executableURL?.resolvingSymlinksInPath() else { return Bundle.main.bundleURL }
+        let app = executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return app.pathExtension == "app" ? app : Bundle.main.bundleURL
+    }()
+
+    /// 子进程的可执行文件。无法建立入口时直接使用应用自己的，只是名称和图标不变。
+    static func executable(for entry: WindowEntry, id: Int, distinct: Bool, in folder: URL?) -> URL? {
+        guard let name = Bundle.main.executableURL?.lastPathComponent else { return nil }
+        guard let folder, app.pathExtension == "app" else { return Bundle.main.executableURL }
         // 两个分组可以同名，各用一个文件夹。
         let place = folder.appending(path: String(id))
-        let link = place.appending(path: name + ".app")
+        let bundle = place.appending(path: (entry.dockName ?? "StitchWindow") + ".app")
+        let files = FileManager.default
         do {
-            try? FileManager.default.removeItem(at: place)
-            try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
-            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: app)
-        } catch { return own }
-        return link.appending(path: "Contents/MacOS/\(own.lastPathComponent)")
+            try? files.removeItem(at: place)
+            try files.createDirectory(at: bundle, withIntermediateDirectories: true)
+            try files.createSymbolicLink(at: bundle.appending(path: "Contents"), withDestinationURL: app.appending(path: "Contents"))
+        } catch { return app.appending(path: "Contents/MacOS/\(name)") }
+        // 系统不会经过链接去读应用的图标，不写入就显示空白图标。
+        let image = DockIcon.image(for: entry.hostedApps.map(\.path), distinct: distinct) ?? NSWorkspace.shared.icon(forFile: app.path)
+        if let icon = bitmap(image) {
+            NSWorkspace.shared.setIcon(icon, forFile: bundle.path)
+        }
+        return bundle.appending(path: "Contents/MacOS/\(name)")
     }
 
-    /// 清掉上次运行留下的链接。
+    /// 直接写入矢量绘制的图标时，系统会生成全部尺寸，每个窗口多等约 0.4 秒。缩略图旁的图标只用到 128 像素。
+    private static func bitmap(_ image: NSImage) -> NSImage? {
+        let side = 256
+        guard let pixels = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: pixels)
+        image.draw(in: NSRect(x: 0, y: 0, width: side, height: side))
+        let icon = NSImage(size: pixels.size)
+        icon.addRepresentation(pixels)
+        return icon
+    }
+
+    /// 清掉上次运行留下的入口。
     static func reset(in folder: URL?) {
+        _ = app
         if let folder { try? FileManager.default.removeItem(at: folder) }
     }
 }

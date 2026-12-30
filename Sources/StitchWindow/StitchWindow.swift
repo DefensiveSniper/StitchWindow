@@ -143,7 +143,13 @@ enum DockIcon {
         let next = distinct ? Array(paths.prefix(4)) : []
         guard next != shown else { return }
         shown = next
-        NSApp.applicationIconImage = next.isEmpty ? nil : image(next.map { NSWorkspace.shared.icon(forFile: $0) })
+        NSApp.applicationIconImage = image(for: next, distinct: distinct)
+    }
+
+    /// 为空时使用应用自己的图标。
+    static func image(for paths: [String], distinct: Bool) -> NSImage? {
+        guard distinct, !paths.isEmpty else { return nil }
+        return image(paths.prefix(4).map { NSWorkspace.shared.icon(forFile: $0) })
     }
 
     /// 沿用应用图标的底色和缝线，把右边的窗口放大，里面换成这个窗口的应用。尺寸按 1024 点画布计算。

@@ -20,8 +20,7 @@ enum UpdateInstaller {
 
     /// 任何一步失败都不会改动现有的应用。
     static func install(_ release: Release, onProgress: @escaping @Sendable (Double) -> Void) async throws {
-        // 用户可能从固定在 Dock 里的窗口图标打开，那是一个指向应用的链接。
-        let current = Bundle.main.bundleURL.resolvingSymlinksInPath()
+        let current = await WindowBundle.app
         let files = FileManager.default
         // 从安装包或下载目录直接打开时，系统会把应用放在只读的临时位置运行。
         guard !current.path.contains("/AppTranslocation/"), files.isWritableFile(atPath: current.path),
@@ -86,7 +85,7 @@ enum UpdateInstaller {
         process.arguments = [
             "-c", "pid=$1; shift; while kill -0 $pid 2>/dev/null; do sleep 0.03; done; exec /usr/bin/open \"$@\"", "sh",
             String(ProcessInfo.processInfo.processIdentifier)
-        ] + quietly + [Bundle.main.bundleURL.resolvingSymlinksInPath().path] + options
+        ] + quietly + [WindowBundle.app.path] + options
         isRelaunching = (try? process.run()) != nil
         NSApp.terminate(nil)
     }
