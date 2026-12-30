@@ -95,6 +95,17 @@ enum AppScanner {
             && AX.value(element, kAXMinimizeButtonAttribute) != nil && isResizable(element))
     }
 
+    /// 新开的窗口能否直接收进来：普通窗口、可以调整大小、不是模态提示。
+    /// 登录、提示和文件选择等固定尺寸或没有最小化按钮的窗口保持浮动。
+    static func adoptable(_ element: AXUIElement) -> AppWindow? {
+        guard isListable(element), isResizable(element), !AX.bool(element, kAXModalAttribute),
+              !AX.bool(element, "AXFullScreen"),
+              let button = AX.element(element, kAXMinimizeButtonAttribute), AX.bool(button, kAXEnabledAttribute),
+              var window = describe(element, isSingle: false), window.number != nil, !window.isMinimized else { return nil }
+        window.title = AX.string(element, kAXTitleAttribute) ?? ""
+        return window
+    }
+
     private static func snapshot(of target: Target) -> AppSnapshot {
         let app = AX.application(target.pid)
         let listed = AX.elements(app, kAXWindowsAttribute).filter(isListable)

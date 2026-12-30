@@ -53,7 +53,15 @@ final class StitchController {
     /// 刚选中的窗口。之前启动的扫描仍指向上一扇，合并时以它为准。
     private var chosenWindow: (id: String, number: Int)?
     /// 使用过的窗口编号。它们叠在当前窗口后面，底板移动时要一起跟上，否则会露出来。
-    private var stackedWindows: Set<Int> = []
+    /// 按最近使用排列，最后一个最近。关闭当前窗口后回到前一扇。
+    private var stackedWindows: [Int] = []
+    /// 已经出现过的窗口编号，按应用保存。不在其中的窗口显示出来时才算新开。
+    private var knownWindows: [pid_t: Set<Int>] = [:]
+    private lazy var watcher = WindowWatcher { [weak self] in self?.windowAppeared($1, of: $0, event: $2) }
+    /// 正在等它显示的新窗口。同一扇窗口会先后触发几种通知。
+    private var arriving: Set<Int> = []
+    /// 刚收进来的窗口。有的应用显示后还会按内容改一次大小，不能当成用户的调整。
+    private var holding: (window: AXRef, frame: CGRect, until: TimeInterval)?
     private let stackQueue = DispatchQueue(label: "stitchwindow.stack", qos: .userInteractive)
     private let stackFrame = LatestFrame<StackMove>()
     private struct StackMove: Sendable {
@@ -96,6 +104,8 @@ final class StitchController {
     private var closeTimer: Timer?
     /// 当前窗口显示过的编号。显示过又消失才算关闭。
     private var shownWindow: Int?
+    /// 已经在处理关闭的窗口。跟随循环随后也会报告它丢失，不能再收起底板。
+    private var closingWindow: Int?
     private var missingCount = 0
     /// 当前应用最近一次在前台的时间。
     private var activeFrontTime: TimeInterval = 0
@@ -260,7 +270,9 @@ final class StitchController {
         let before = snapshots
         snapshots = Dictionary(uniqueKeysWithValues: found.map { ($0.bundleID, reconciled($0, before: before[$0.bundleID])) })
         if let chosen = chosenWindow, pendingWindow == nil || snapshots[chosen.id]?.window != nil { chosenWindow = nil }
-        stackedWindows.formIntersection(snapshots.values.flatMap { $0.windows.compactMap(\.number) })
+        let listed = Set(snapshots.values.flatMap { $0.windows.compactMap(\.number) })
+        stackedWindows.removeAll { !listed.contains($0) }
+        updateKnownWindows()
         hiddenByUs = hiddenByUs.filter { snapshots[$0.value.bundleID]?.pid == $0.key }
         if stageEnabled {
             let stable = !isSwitching && !isDraggingHost && NSEvent.pressedMouseButtons == 0
@@ -314,6 +326,11 @@ final class StitchController {
             found.windows = before.windows
         }
         if let chosen = chosenWindow, chosen.id == found.bundleID { return found.choosing(chosen.number) ?? found }
+        // 当前窗口关闭后，系统可能把浮着的预览当成主窗口，优先回到上一扇用过的。
+        if let before, before.pid == found.pid, let old = before.window?.number, found.window?.number != old {
+            let open = found.windows.filter { !$0.isMinimized }.compactMap(\.number)
+            if !open.contains(old), let last = stackedWindows.last(where: open.contains) { return found.choosing(last) ?? found }
+        }
         return found
     }
 
@@ -325,6 +342,111 @@ final class StitchController {
             window.number.map { HostedWindow(id: $0, title: window.title) }
         }
         apps[index].currentWindow = snapshot?.window?.number
+    }
+
+    // MARK: - 新开的窗口
+
+    private func updateKnownWindows() {
+        watcher.watch(Set(snapshots.values.map(\.pid)))
+        knownWindows = knownWindows.filter { pid, _ in snapshots.values.contains { $0.pid == pid } }
+        for snapshot in snapshots.values {
+            let numbers = Set(snapshot.windows.compactMap(\.number)).subtracting(arriving)
+            guard snapshot.bundleID == activeID, mode == .stitched, hiddenByUs[snapshot.pid] == nil else {
+                // 隐藏期间读不到显示状态，只增不减，避免切回来时把原有的窗口当成新开的。
+                knownWindows[snapshot.pid, default: []].formUnion(numbers)
+                continue
+            }
+            let shown = Set(StageGrouper.onScreen(numbers).keys)
+            // 有的应用关窗时只是藏起来，下次再显示仍算新开。当前窗口也看不到时说明切到了别处，保留原有记录。
+            if snapshot.window?.number.map(shown.contains) == true { knownWindows[snapshot.pid] = shown }
+            else { knownWindows[snapshot.pid, default: []].formUnion(numbers) }
+        }
+    }
+
+    /// 当前应用新开了普通窗口，直接贴合到内容区并成为当前窗口。
+    private func windowAppeared(_ ref: AXRef, of pid: pid_t, event: WindowWatcher.Event) {
+        guard let snapshot = snapshots.values.first(where: { $0.pid == pid }), knownWindows[pid] != nil else { return }
+        AXUIElementSetMessagingTimeout(ref.element, AX.timeout)
+        Task { @MainActor in
+            guard let number = await windowID(of: ref),
+                  number != snapshots[snapshot.bundleID]?.window?.number, !arriving.contains(number),
+                  event == .created || knownWindows[pid]?.contains(number) != true else { return }
+            arriving.insert(number)
+            defer { arriving.remove(number) }
+            guard let (window, frame) = await prepare(ref, number: number, id: snapshot.bundleID, pid: pid) else { return }
+            adopt(window, frame: frame, id: snapshot.bundleID, pid: pid)
+        }
+    }
+
+    /// 刚创建的窗口可能还没有系统编号，稍等再取。
+    private func windowID(of ref: AXRef) async -> Int? {
+        for _ in 0..<15 {
+            if let number = await Task.detached(priority: .userInitiated, operation: { AX.windowID(ref.element) }).value { return number }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return nil
+    }
+
+    /// 窗口可能先创建后显示，尺寸和按钮也会晚一点就绪。显示前就摆好，减少先浮出来再跳过去。
+    private func prepare(_ ref: AXRef, number: Int, id: String, pid: pid_t) async -> (AppWindow, CGRect)? {
+        for _ in 0..<60 {
+            // 拖出标签页等操作还按着鼠标，松手后再收。
+            if canAdopt(id: id, pid: pid), NSEvent.pressedMouseButtons == 0, let target = clientFrame {
+                let found = await Task.detached(priority: .userInitiated) { () -> (AppWindow, CGRect)? in
+                    guard let window = AppScanner.adoptable(ref.element) else { return nil }
+                    if AX.frame(ref.element) != target { AX.setFrame(target, of: ref.element) }
+                    // 有的窗口限制了最大尺寸，按它实际接受的大小判断是否就位。
+                    return AX.frame(ref.element).map { (window, $0) }
+                }.value
+                if let (window, frame) = found, StageGrouper.onScreen([number])[number]?.isClose(to: frame, within: 4) == true {
+                    return (window, frame)
+                }
+            }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return nil
+    }
+
+    private func canAdopt(id: String, pid: pid_t) -> Bool {
+        mode == .stitched && activeID == id && followedID == id && !isSwitching && !isGrouping && !isPuttingAway
+            && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+    }
+
+    private func adopt(_ window: AppWindow, frame: CGRect, id: String, pid: pid_t) {
+        guard canAdopt(id: id, pid: pid), let number = window.number, var snapshot = snapshots[id], snapshot.pid == pid,
+              snapshot.window?.number != number else { return }
+        snapshot.windows.removeAll { $0.number == number }
+        snapshot.windows.append(window)
+        snapshots[id] = snapshot
+        knownWindows[pid, default: []].insert(number)
+        holding = (window.ref, frame, ProcessInfo.processInfo.systemUptime + 1)
+        activate(id, window: number)
+        // 补上原来那扇的标题。
+        scan()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) { [weak self] in self?.releaseHeldWindow(number) }
+    }
+
+    /// 应用坚持使用自己的大小时，底板改为贴合它，但不保存成共享尺寸。
+    private func releaseHeldWindow(_ number: Int) {
+        guard let held = holding, ProcessInfo.processInfo.systemUptime >= held.until else { return }
+        holding = nil
+        guard mode == .stitched, !isSwitching, !isGrouping, let activeID, snapshots[activeID]?.window?.number == number,
+              let clientFrame, let frame = AX.frame(held.window.element), !frame.isClose(to: clientFrame, within: 1) else { return }
+        stopFollowing()
+        orderHost()
+    }
+
+    /// 刚收进来的窗口自己改了大小时改回去。用户按着鼠标调整时不干预。
+    private func holdsFrame(_ frame: CGRect) -> Bool {
+        guard let held = holding, ProcessInfo.processInfo.systemUptime < held.until, let activeID,
+              let current = snapshots[activeID]?.window, CFEqual(current.ref.element, held.window.element) else { return false }
+        guard NSEvent.pressedMouseButtons == 0 else {
+            holding = nil
+            return false
+        }
+        guard !frame.isClose(to: held.frame, within: 1) else { return false }
+        actionQueue.async { AX.setFrame(held.frame, of: held.window.element) }
+        return true
     }
 
     private func activateFallback() {
@@ -402,6 +524,7 @@ final class StitchController {
         }
         if visible[number] != nil {
             shownWindow = number
+            closingWindow = nil
             missingCount = 0
         } else if shownWindow == number {
             missingCount += 1
@@ -417,6 +540,7 @@ final class StitchController {
               NSRunningApplication(processIdentifier: old.pid)?.isHidden != true,
               StageGrouper.onScreen([number])[number] == nil else { return false }
         shownWindow = nil
+        closingWindow = number
         scanQueue.async { [weak self] in
             let isElsewhere = AX.bool(window.ref.element, kAXMinimizedAttribute) || AX.bool(window.ref.element, "AXFullScreen")
             let other = AppScanner.snapshots(of: [AppScanner.Target(bundleID: id, pid: old.pid, current: nil)]).first?.window
@@ -494,7 +618,7 @@ final class StitchController {
         if snapshot.window?.number != number {
             // 换下的窗口留在原处，先记住用户调整过的尺寸。
             rememberCurrentSize()
-            if activeID == id, mode == .stitched, let old = snapshot.window?.number { stackedWindows.insert(old) }
+            if activeID == id, mode == .stitched, let old = snapshot.window?.number { markUsed(old) }
             chosenWindow = (id, number)
             snapshots[id] = next
             if let hidden = hiddenByUs[snapshot.pid] { hiddenByUs[snapshot.pid] = hidden.choosing(number) ?? hidden }
@@ -511,6 +635,11 @@ final class StitchController {
               NSWorkspace.shared.frontmostApplication?.processIdentifier == snapshot.pid else { return false }
         activate(snapshot.bundleID, window: number)
         return true
+    }
+
+    private func markUsed(_ number: Int) {
+        stackedWindows.removeAll { $0 == number }
+        stackedWindows.append(number)
     }
 
     /// 让叠在后面的窗口跟上当前窗口。
@@ -723,7 +852,7 @@ final class StitchController {
         setMode(.stitched)
         followedID = activeID
         knownSize = frame.size
-        if let number = window.number { stackedWindows.insert(number) }
+        if let number = window.number { markUsed(number) }
         follow.start(window.ref)
         alignStack(to: frame, resizing: true)
     }
@@ -1266,6 +1395,7 @@ final class StitchController {
         case .zooming(let frame):
             delegate?.stitchApplyHost(mode: .stitched, frame: host(for: frame), dragging: false)
         case .moved(let frame, let dragging):
+            if holdsFrame(frame) { return }
             sharedOrigin = frame.origin
             clientFrame = frame
             lastMove = ProcessInfo.processInfo.systemUptime
@@ -1287,7 +1417,9 @@ final class StitchController {
 
     /// 窗口已关闭，但淡出动画期间还在屏幕上，等它消失再决定。
     private func confirmClosed(attempts: Int) {
-        guard mode == .stitched, let activeID, followedID == activeID, !closeActiveWindow() else { return }
+        guard mode == .stitched, let activeID, followedID == activeID else { return }
+        if let closingWindow, closingWindow == snapshots[activeID]?.window?.number { return }
+        guard !closeActiveWindow() else { return }
         guard attempts > 0, let number = snapshots[activeID]?.window?.number, StageGrouper.onScreen([number])[number] != nil else {
             // 重新扫描会判断是换了窗口还是整个关闭。
             hideHost()
