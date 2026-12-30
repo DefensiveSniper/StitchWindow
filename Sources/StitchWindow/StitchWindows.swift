@@ -78,21 +78,60 @@ final class StitchWindows {
 
     func start() {
         refresh()
-        // 只有第一个窗口在启动时取得前台，其他窗口等用户切到其中的应用时再出现，避免启动时来回跳动。
-        if let local {
-            local.perform(.start(seats[0].entry, waiting: false, origin: nil, hidden: [], parked: false), relayed: false)
-        } else {
-            NSApp.setActivationPolicy(.accessory)
-            launch(seats[0], waiting: false)
+        let (lead, resting) = putAside()
+        current = lead
+        if local == nil { NSApp.setActivationPolicy(.accessory) }
+        // 只有一个窗口在启动时取得前台，其他窗口等用户切到其中的应用时再出现，避免启动时来回跳动。
+        for (seat, rest) in zip(seats, resting) {
+            let isWaiting = seat !== lead
+            if seat.id == 0, let local {
+                local.perform(.start(seat.entry, waiting: isWaiting, origin: rest.origin, hidden: rest.hidden, parked: rest.isParked), relayed: false)
+            } else {
+                launch(seat, waiting: isWaiting, origin: rest.origin, hidden: rest.hidden, parked: rest.isParked)
+            }
         }
-        for seat in seats.dropFirst() { launch(seat, waiting: true) }
+    }
+
+    /// 启动时一个窗口的应用怎样收着。
+    private struct Rest {
+        var origin: CGPoint?
+        var hidden: [String] = []
+        var isParked = false
+    }
+
+    /// 上次退出时应用都恢复了显示，会堆在台前调度的缩略图里。启动时先藏好，用到时再合组。
+    /// 返回要取得前台的窗口。它原来就在台前的应用留着不动。
+    private func putAside() -> (lead: Seat, resting: [Rest]) {
+        guard StageGrouper.enabled, AX.isTrusted else { return (seats[0], seats.map { _ in Rest() }) }
+        let running = Dictionary(AppScanner.runningApps().map { ($0.bundleIdentifier ?? "", $0) }) { first, _ in first }
+        let members = seats.map { $0.ids.compactMap { running[$0] } }
+        let staged = StageGrouper.stagedApp(among: Set(members.joined().map(\.processIdentifier)))
+        let index = members.firstIndex { $0.contains { $0.processIdentifier == staged } } ?? 0
+        // 底板停在应用窗口原来的位置。隐藏后有的应用读不到窗口，要先读完全部位置。
+        let origins = zip(seats, members).map { AppScanner.windowOrigin(of: $1, size: $0.entry.sharedWindowSize) }
+        let resting = members.indices.map { position -> Rest in
+            let isLead = position == index
+            // 没有窗口可以停放的分组保持原样，否则应用藏起来以后没有入口。
+            guard isLead || (origins[position] != nil && seats[position].entry.sharedWindowSize != nil) else { return Rest() }
+            let kept = isLead ? members[position].first { $0.processIdentifier == staged } ?? members[position].first : nil
+            let others = members[position].filter { $0 != kept }
+            others.forEach { $0.hide() }
+            // 应用还在台前时，底板从缩略图加进来，应用留在原位。
+            return Rest(origin: origins[position], hidden: others.compactMap(\.bundleIdentifier), isParked: !isLead || staged != nil)
+        }
+        return (seats[index], resting)
     }
 
     /// 子进程收到管道关闭后恢复各自隐藏的应用再退出。等它们结束，更新后重新打开时不会有两份在运行。
-    func shutdown() {
+    /// `relaunching` 时应用保持隐藏，由重新打开的 StitchWindow 接着管理。关闭台前调度时没有缩略图作为入口，仍要恢复。
+    func shutdown(relaunching: Bool = false) {
+        let keepsHidden = relaunching && StageGrouper.enabled
         let running = seats.compactMap(\.process)
-        running.forEach { $0.finish() }
-        local?.shutdown()
+        for process in running {
+            if keepsHidden { process.send(.retire) }
+            process.finish()
+        }
+        local?.shutdown(handingOver: keepsHidden)
         let deadline = Date(timeIntervalSinceNow: 2)
         while running.contains(where: \.isRunning), Date() < deadline { usleep(20_000) }
     }

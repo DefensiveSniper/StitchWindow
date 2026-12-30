@@ -71,6 +71,9 @@ enum UpdateInstaller {
         guard let text = info?["CFBundleShortVersionString"] as? String, AppVersion(text) == version else { throw Problem.version }
     }
 
+    /// 正在为重新打开而退出。
+    @MainActor private(set) static var isRelaunching = false
+
     /// 等本进程退出后重新打开应用。同一时间只允许运行一个，不能提前启动。
     @MainActor static func relaunch() {
         let process = Process()
@@ -78,11 +81,13 @@ enum UpdateInstaller {
         // 开发测试用的环境变量要带给新进程，否则它会改用真实配置。
         let overrides = ProcessInfo.processInfo.environment.filter { $0.key.hasPrefix("STITCHWINDOW_") }
         let options = overrides.flatMap { ["--env", "\($0.key)=\($0.value)"] }
+        // 开启台前调度时不取得前台，正在使用的应用留在原位等底板合回来。关闭时要由它交接前台。
+        let quietly = StageGrouper.enabled ? ["-g"] : []
         process.arguments = [
-            "-c", "pid=$1; shift; while kill -0 $pid 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open \"$@\"", "sh",
-            String(ProcessInfo.processInfo.processIdentifier), Bundle.main.bundleURL.resolvingSymlinksInPath().path
-        ] + options
-        try? process.run()
+            "-c", "pid=$1; shift; while kill -0 $pid 2>/dev/null; do sleep 0.03; done; exec /usr/bin/open \"$@\"", "sh",
+            String(ProcessInfo.processInfo.processIdentifier)
+        ] + quietly + [Bundle.main.bundleURL.resolvingSymlinksInPath().path] + options
+        isRelaunching = (try? process.run()) != nil
         NSApp.terminate(nil)
     }
 }

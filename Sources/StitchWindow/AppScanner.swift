@@ -52,6 +52,19 @@ enum AppScanner {
         }
     }
 
+    /// 一组应用共用的窗口位置。优先取大小也一致的窗口，登录窗口等位置不算数。
+    static func windowOrigin(of apps: [NSRunningApplication], size: CGSize?) -> CGPoint? {
+        var fallback: CGPoint?
+        for app in apps {
+            for window in AX.elements(AX.application(app.processIdentifier), kAXWindowsAttribute) where isHostable(window) {
+                guard let frame = AX.frame(window) else { continue }
+                if let size, abs(frame.width - size.width) < 4, abs(frame.height - size.height) < 4 { return frame.origin }
+                fallback = fallback ?? frame.origin
+            }
+        }
+        return fallback
+    }
+
     /// 包含跨进程调用，应在后台队列执行。
     static func snapshots(of targets: [Target]) -> [AppSnapshot] {
         targets.map(snapshot)

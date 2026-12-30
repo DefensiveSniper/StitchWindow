@@ -17,8 +17,8 @@ public struct WindowSummary: Codable, Equatable, Sendable {
 /// 主进程发给窗口的请求。每个窗口是一个进程，台前调度才会把它们分到不同的组。
 public enum WindowCommand: Codable, Equatable, Sendable {
     /// 开始管理应用。`waiting` 时先不出现，`origin` 是应用窗口左上角的位置。
-    /// `hidden` 是移过来时仍隐藏着的应用，第一次用到时再显示。
-    /// `parked` 表示开启台前调度时先停在左侧缩略图里，不改变前台。
+    /// `hidden` 是已经隐藏的应用，第一次用到时再显示。
+    /// `parked` 表示开启台前调度时底板先停在左侧缩略图里，不改变前台。没有 `waiting` 时，随后加到台前的应用下面。
     case start(WindowEntry, waiting: Bool, origin: CGPoint?, hidden: [String], parked: Bool)
     /// 外观、其他窗口或新版本有变化。
     case update(theme: Theme, others: [WindowSummary], release: PendingUpdate?)

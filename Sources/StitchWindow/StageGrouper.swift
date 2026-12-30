@@ -62,6 +62,13 @@ enum StageGrouper {
 
     static func isOnStage(_ host: NSPanel) -> Bool { host.isVisible && onStage(host, in: windows()) }
 
+    /// 这些应用里正在台前的一个。缩略图也算在屏幕上，但比能加入的窗口小得多。
+    static func stagedApp(among pids: Set<pid_t>) -> pid_t? {
+        windows().first {
+            pids.contains($0.pid) && $0.frame.width >= Metrics.minClient.width && $0.frame.height >= Metrics.minClient.height
+        }?.pid
+    }
+
     /// 激活底板所在分组里的应用，等整组来到台前。
     static func bringForward(_ host: NSPanel, with item: Member) async {
         guard await activate(item.app, window: item.window, current: { true }) else { return }
@@ -71,32 +78,56 @@ enum StageGrouper {
         }
     }
 
+    /// 应用留在台前，把停在缩略图里的底板拉到它下面。
+    static func pull(_ host: NSPanel, under item: Member) async -> Bool {
+        // 底板只能加进前台应用所在的分组。
+        guard await activate(item.app, window: item.window, current: { true }) else { return false }
+        var previous: [Window] = []
+        var isClicked = false
+        for _ in 0..<100 {
+            guard !Task.isCancelled, enabled, !item.app.isTerminated else { return false }
+            let list = windows()
+            if isClicked {
+                // 飞入途中就排到下面，不遮住应用。
+                host.order(.below, relativeTo: item.id)
+                if onStage(host, in: list) { return true }
+            } else {
+                isClicked = await joinNext([(host.windowNumber, getpid())], in: list, previous: previous, permitted: [host.windowNumber])
+            }
+            previous = list
+            try? await Task.sleep(nanoseconds: 16_000_000)
+        }
+        return false
+    }
+
     /// 新窗口的底板刚显示时，缩略图列表会暂时清空。等底板到位、目标窗口也能找到，才能判断它是否收在缩略图里。
     static func present(_ host: NSPanel, with item: Member) async {
         if !onStage(host, in: windows()) { host.orderFrontRegardless() }
-        for _ in 0..<24 {
+        for _ in 0..<64 {
             let list = windows()
             if onStage(host, in: list) {
-                // 隐藏着的应用不会出现在缩略图里，等列表恢复就行。
-                if item.app.isHidden, Strip()?.buttons.isEmpty == false { return }
+                // 隐藏着的应用不会出现在缩略图里，恢复显示后再找。
+                if item.app.isHidden { return }
                 if Strip()?.buttons.contains(where: { (AX.value($0, "AXWindowsIDs") as? [Int])?.contains(item.id) == true }) == true { return }
                 if let member = list.first(where: { $0.id == item.id }), let frame = AX.frame(item.window),
                    member.frame.isClose(to: frame, within: 4) { return }
             }
-            try? await Task.sleep(nanoseconds: 45_000_000)
+            try? await Task.sleep(nanoseconds: 16_000_000)
             guard !Task.isCancelled, enabled else { return }
         }
     }
 
     /// 移来的窗口排在原来那组缩略图的后面时，点按会拉走前面的应用。先把它收成单独的缩略图。
-    static func separate(_ item: Member) async {
-        guard let first = Strip()?.pile(of: item.id).first, first != item.id else { return }
+    /// 返回是否收起过。
+    static func separate(_ item: Member) async -> Bool {
+        guard let first = Strip()?.pile(of: item.id).first, first != item.id else { return false }
         AX.setBool(true, kAXMinimizedAttribute, of: item.window)
         for _ in 0..<24 {
             try? await Task.sleep(nanoseconds: 45_000_000)
-            guard !Task.isCancelled, enabled else { return }
-            if Strip()?.button(for: item.id, within: [item.id]) != nil { return }
+            guard !Task.isCancelled, enabled else { return true }
+            if Strip()?.button(for: item.id, within: [item.id]) != nil { return true }
         }
+        return true
     }
 
     struct Presentation {

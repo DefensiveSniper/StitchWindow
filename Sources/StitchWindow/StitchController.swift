@@ -234,8 +234,10 @@ final class StitchController {
             MainActor.assumeIsolated { self?.reconcileActive() }
         }
         updateStageMode()
-        if waiting {
-            setMode(parked && stageEnabled && parkingFrame != nil ? .parked : .hidden)
+        if parked, stageEnabled, parkingFrame != nil {
+            setMode(.parked)
+        } else if waiting {
+            setMode(.hidden)
         } else {
             // 正在使用的应用就在这个窗口里时直接贴上去，中间不显示欢迎页。
             setMode(isTrusted && frontmostApp != nil ? .hidden : .standalone)
@@ -376,7 +378,7 @@ final class StitchController {
         if let pendingWindow {
             // 添加前启动的扫描不包含新选择，等下一轮再决定是否开窗。
             if scanningID == pendingWindow.id { resumeSwitch(pendingWindow) }
-        } else if isFirst, !isWaiting, let first = frontmostApp ?? apps.first(where: canShow) {
+        } else if isFirst, !isWaiting, let first = frontmostApp ?? apps.first(where: { !arrivals.contains($0.id) && canShow($0) }) ?? apps.first(where: canShow) {
             activate(first.id, relayed: isRelayed)
         } else {
             // 前台应用没有可以贴合的窗口，补上启动时没有显示的欢迎页。
@@ -1240,6 +1242,17 @@ final class StitchController {
         showMain()
     }
 
+    /// 从访达或 Dock 启动时，系统也会激活主进程。底板随后来到台前，才是用户点了缩略图。
+    func becameActiveByUser() {
+        guard mode == .parked else { return reorder() }
+        Task { @MainActor in
+            for _ in 0..<40 where mode == .parked {
+                if let host = delegate?.stitchPanel, StageGrouper.isOnStage(host) { return becameActive() }
+                try? await Task.sleep(nanoseconds: 16_000_000)
+            }
+        }
+    }
+
     /// 菜单弹出期间主线程只处理菜单事件，因此必须同步排好。
     func reorderNow() {
         guard !isPuttingAway, mode == .stitched, let activeID, let pid = snapshots[activeID]?.pid, let clientFrame,
@@ -1419,7 +1432,10 @@ final class StitchController {
             return StageGrouper.Member(app: app, window: window.ref.element, id: number)
         }
         guard !members.isEmpty else { return false }
-        joinStage(members, target: target, host: host, restoring: false)
+        // 重启后应用还在台前、底板停在缩略图里时，应用留在原位，只把底板加进来。
+        let isAnchored = mode == .parked && members.count == 1
+            && StageGrouper.stagedApp(among: [members[0].app.processIdentifier]) != nil
+        joinStage(members, target: target, host: host, restoring: false, anchored: isAnchored)
         return true
     }
 
@@ -1510,23 +1526,28 @@ final class StitchController {
     }
 
     /// 静默移来的应用先在隐藏时摆好位置，再恢复显示。它会回到原来那组的缩略图里，随后由合组拉到这里。
-    private func showArrival(_ member: StageGrouper.Member, id: String, host: NSPanel) async {
-        guard let window = snapshots[id]?.window else { return reveal(id) }
+    /// 返回是否已经摆好、没有最小化过。
+    private func showArrival(_ member: StageGrouper.Member, id: String, host: NSPanel) async -> Bool {
+        guard let window = snapshots[id]?.window else {
+            reveal(id)
+            return false
+        }
         let frame = sharedFrame(for: window)
         await Task.detached(priority: .userInitiated) {
             if AX.frame(window.ref.element) != frame { AX.setFrame(frame, of: window.ref.element) }
         }.value
         reveal(id)
-        for _ in 0..<20 where member.app.isHidden { try? await Task.sleep(nanoseconds: 25_000_000) }
+        for _ in 0..<60 where member.app.isHidden { try? await Task.sleep(nanoseconds: 8_000_000) }
         await StageGrouper.present(host, with: member)
-        await StageGrouper.separate(member)
+        let isSeparated = await StageGrouper.separate(member)
         // 隐藏时读到的窗口信息不完整，显示后重新读一次，后面才能判断能否在后台还原。
         let target = AppScanner.Target(bundleID: id, pid: member.app.processIdentifier, current: window.ref)
         let fresh = await Task.detached(priority: .userInitiated) { AppScanner.snapshots(of: [target]).first }.value
         if let fresh, fresh.window?.number == member.id { snapshots[id] = fresh }
+        return !isSeparated && fresh?.window?.number == member.id && fresh?.window?.isMinimized == false
     }
 
-    private func joinStage(_ members: [StageGrouper.Member], target: String, host: NSPanel, restoring: Bool) {
+    private func joinStage(_ members: [StageGrouper.Member], target: String, host: NSPanel, restoring: Bool, anchored: Bool = false) {
         let isLaunched = launchedID == target
         beginStageOperation()
         if mode == .hidden { setMode(.standalone) }
@@ -1540,18 +1561,22 @@ final class StitchController {
             var other: StageGrouper.Member?
             if restoring, let current = members.first { other = await hiddenMember(under: current) }
             var joining = members
+            // 底板没有加进来时，仍按平时的顺序合组。
+            var isJoined = false
+            if anchored, let anchor = members.first { isJoined = await StageGrouper.pull(host, under: anchor) }
             // 另一个窗口在台前时，先让自己的分组回来，新成员才会加到这一组。
             if !restoring, !StageGrouper.isOnStage(host), let current = groupedMember(), !members.contains(where: { $0.id == current.id }) {
                 await StageGrouper.bringForward(host, with: current)
             }
-            if !restoring, let pid = snapshots[target]?.pid,
+            if !restoring, !isJoined, let pid = snapshots[target]?.pid,
                let index = joining.firstIndex(where: { $0.app.processIdentifier == pid }) {
                 await StageGrouper.present(host, with: joining[index])
+                var isReady = isLaunched
                 if arrivals.contains(target) {
-                    await showArrival(joining[index], id: target, host: host)
+                    isReady = await showArrival(joining[index], id: target, host: host)
                 }
-                // 刚启动的窗口不会是最小化的，合组时再摆好位置，少隐藏一次。
-                if !isLaunched { joining[index] = await restoreInBackground(joining[index], target: target, host: host) }
+                // 刚启动或刚恢复显示的窗口不会是最小化的，合组时再摆好位置，少隐藏一次。
+                if !isReady { joining[index] = await restoreInBackground(joining[index], target: target, host: host) }
             }
             await StageGrouper.join(joining, host: host, permitted: permitted, own: own, trusted: trusted, restoring: restoring, preserving: other,
                                     landing: restoring ? nil : landing(joining, target: target))

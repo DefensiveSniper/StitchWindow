@@ -90,7 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         if let practice { return practice.showWindow() }
         // 系统隐藏其他应用时也会激活底板，只有明确的重新打开请求才能恢复窗口。
-        windows.local?.controller.reorder()
+        windows.local?.controller.becameActiveByUser()
     }
 
     func applicationDidResignActive(_ notification: Notification) { practice?.showHint() }
@@ -138,7 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         // 首次练习还没结束时不能写配置，否则下次不再出现。
         guard statusBar != nil else { return }
-        windows.shutdown()
+        windows.shutdown(relaunching: UpdateInstaller.isRelaunching)
     }
 
     static func quit(on number: Int32) -> Any {
