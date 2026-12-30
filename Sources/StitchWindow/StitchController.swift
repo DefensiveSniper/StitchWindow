@@ -44,7 +44,8 @@ final class StitchController {
     private(set) var mode: HostMode = .standalone
     /// 这个窗口里的应用共用的尺寸，不含侧栏和外框。
     private var sharedWindowSize: CGSize?
-    var entry: WindowEntry { WindowEntry(hostedApps: apps.map(\.entry), sharedWindowSize: sharedWindowSize) }
+    private var name: String?
+    var entry: WindowEntry { WindowEntry(hostedApps: apps.map(\.entry), sharedWindowSize: sharedWindowSize, name: name) }
 
     let settings: AppSettings
     var preferences: Preferences { settings.preferences }
@@ -161,6 +162,7 @@ final class StitchController {
     init(settings: AppSettings, entry: WindowEntry) {
         self.settings = settings
         sharedWindowSize = entry.sharedWindowSize
+        name = entry.name
         apps = entry.hostedApps.map { HostedApp(entry: $0, name: Self.displayName($0.path)) }
     }
 
@@ -173,6 +175,12 @@ final class StitchController {
     static func displayName(_ path: String) -> String {
         let name = FileManager.default.displayName(atPath: path)
         return name.hasSuffix(".app") ? String(name.dropLast(4)) : name
+    }
+
+    /// 给这个窗口起名，留空时恢复按应用称呼。
+    func rename(_ name: String) {
+        self.name = name
+        save()
     }
 
     // MARK: - 生命周期
@@ -260,6 +268,7 @@ final class StitchController {
         arrivals.forEach(reveal)
         apps.removeAll()
         sharedWindowSize = nil
+        name = nil
         sharedOrigin = nil
         hiddenByUs.keys.forEach { NSRunningApplication(processIdentifier: $0)?.unhide() }
         hiddenByUs.removeAll()

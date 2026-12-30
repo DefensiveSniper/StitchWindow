@@ -286,30 +286,75 @@ final class AppCell: RailCell {
     }
 }
 
-/// 侧栏顶部的产品标识：平面图形加一行缝线，和下面可以点的应用区分开。
-/// 不响应点击，和空白处一样可以拖动窗口。
-private final class LogoView: PlateView {
+/// 侧栏顶部的产品图标，点击打开菜单。
+final class LogoCell: RailCell {
+    fileprivate override var name: String { "菜单" }
+    /// 练习窗口和拖入引导里的侧栏没有菜单，图标和空白处一样。
+    var isInteractive = false
+    /// 按下鼠标的时间，用来判断菜单是不是被同一次点击收起的。
+    fileprivate private(set) var pressedAt: TimeInterval?
+    private let plate = CAShapeLayer()
+    private let mark = CALayer()
+
+    init() {
+        super.init(frame: .zero)
+        plate.path = CGPath(roundedRect: tile.bounds.insetBy(dx: 4, dy: 9), cornerWidth: 9, cornerHeight: 9, transform: nil)
+        mark.frame = tile.bounds
+        mark.contentsGravity = .center
+        tile.addSublayer(plate)
+        tile.addSublayer(mark)
+    }
+
+    func apply(_ palette: Palette) {
+        self.palette = palette
+        withoutAnimation(updateTile)
+    }
+
+    fileprivate override func updateTile() {
+        plate.contentsScale = contentScale
+        plate.fillColor = isHovering ? palette.hover.cgColor : nil
+        let shapes = palette.secondaryText.withAlphaComponent(isHovering ? 0.75 : 0.42), stitches = palette.seam
+        mark.contentsScale = contentScale
+        mark.contents = NSImage(size: NSSize(width: 32, height: 32 / ProductMark.aspectRatio), flipped: true) { area in
+            ProductMark.draw(in: area, shapes: shapes, stitches: stitches)
+            return true
+        }.layerContents(forContentsScale: contentScale)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { isInteractive ? super.hitTest(point) : nil }
+    override func mouseEntered(with event: NSEvent) { if isInteractive { super.mouseEntered(with: event) } }
+
+    override func mouseDown(with event: NSEvent) {
+        super.mouseDown(with: event)
+        pressedAt = event.timestamp
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        super.mouseUp(with: event)
+        pressedAt = nil
+    }
+
+    override func rightMouseDown(with event: NSEvent) { onClick?() }
+
+    override func accessibilityRole() -> NSAccessibility.Role? { isInteractive ? .menuButton : .image }
+    override func accessibilityLabel() -> String? { SeamView.version.map { "StitchWindow \($0)" } ?? "StitchWindow" }
+    override func accessibilityPerformPress() -> Bool { isInteractive && super.accessibilityPerformPress() }
+    override func accessibilityPerformShowMenu() -> Bool { accessibilityPerformPress() }
+}
+
+/// 产品图标下面的一行缝线。不响应点击，和空白处一样可以拖动窗口。
+private final class SeamView: PlateView {
     var palette = Palette.light { didSet { needsDisplay = true } }
     /// 用 swift run 直接运行时没有版本号。
-    private let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+    static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
 
-    override func isAccessibilityElement() -> Bool { true }
-    override func accessibilityRole() -> NSAccessibility.Role? { .image }
-    override func accessibilityLabel() -> String? { version.map { "StitchWindow \($0)" } ?? "StitchWindow" }
-
-    override func draw(_ dirtyRect: NSRect) {
-        ProductMark.draw(
-            in: NSRect(x: bounds.midX - 16, y: 2, width: 32, height: 32 / ProductMark.aspectRatio),
-            shapes: palette.secondaryText.withAlphaComponent(0.42), stitches: palette.seam
-        )
-        drawSeam(at: 42)
-    }
+    override func draw(_ dirtyRect: NSRect) { drawSeam(at: bounds.midY) }
 
     /// 与应用列表之间的缝线，版本号缝在中间，两边各留两针。
     private func drawSeam(at y: CGFloat) {
         let stitch: CGFloat = 4.5
         var starts = (0..<4).map { bounds.midX - 17.25 + CGFloat($0) * 10 }
-        if let version {
+        if let version = Self.version {
             let label = NSAttributedString(string: version, attributes: [
                 .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium), .kern: 0.4,
                 .foregroundColor: palette.secondaryText
@@ -342,11 +387,16 @@ protocol RailViewDelegate: AnyObject {
     func railMenuItems(for id: String?) -> [RailMenu.Entry]
     /// 菜单打开期间接收这些按键，为空时归还。
     func railCaptureKeys(_ keys: [Int: () -> Void]?)
+    /// 产品图标是否可以点开菜单。
+    var railHasMenu: Bool { get }
+    func railShowMenu()
 }
 
 extension RailViewDelegate {
     func railMenuItems(for id: String?) -> [RailMenu.Entry] { [] }
     func railCaptureKeys(_ keys: [Int: () -> Void]?) {}
+    var railHasMenu: Bool { false }
+    func railShowMenu() {}
 }
 
 /// 发现新版本后出现在设置按钮上方。圆圈在更新时变成进度。
@@ -469,7 +519,7 @@ extension StitchController: RailSource {
 
 /// 左侧应用栏。
 final class RailView: PlateView {
-    weak var delegate: RailViewDelegate?
+    weak var delegate: RailViewDelegate? { didSet { logo.isInteractive = delegate?.railHasMenu ?? false } }
 
     private let controller: RailSource
     private var palette = Palette.light
@@ -479,7 +529,8 @@ final class RailView: PlateView {
     private var drag: Drag?
     private var springs: [ObjectIdentifier: Spring] = [:]
     private lazy var clock = FrameClock(view: self) { [weak self] in self?.advance(by: $0) }
-    private let logo = LogoView()
+    private let logo = LogoCell()
+    private let seam = SeamView()
     let add = IconCell(symbol: "plus", title: "添加应用", isDashed: true)
     private let settings = IconCell(symbol: "gearshape", title: "设置")
     let update = UpdateCell()
@@ -493,12 +544,16 @@ final class RailView: PlateView {
         scroll.verticalScrollElasticity = .none
         scroll.documentView = list
         list.addSubview(add)
-        [logo, scroll, update, settings].forEach(addSubview)
-        [add, update, settings].forEach(showName)
+        [seam, logo, scroll, update, settings].forEach(addSubview)
+        [logo, add, update, settings].forEach(showName)
         update.isHidden = true
         popupMenu.captureKeys = { [weak self] in self?.delegate?.railCaptureKeys($0) }
         update.onClick = { [weak self] in self?.delegate?.railShowUpdate() }
 
+        logo.onClick = { [weak self] in
+            guard let self, !self.popupMenu.wasDismissed(for: self.logo, by: self.logo.pressedAt) else { return }
+            self.delegate?.railShowMenu()
+        }
         add.onClick = { [weak self] in self?.delegate?.railShowApps() }
         settings.onClick = { [weak self] in self?.delegate?.railShowSettings() }
     }
@@ -517,13 +572,14 @@ final class RailView: PlateView {
     let nameTag = NameTag()
     let windowList = WindowList()
     let popupMenu = RailMenu()
+    private let renameCard = RenameCard()
     /// 拖入引导期间由引导显示提示，不再显示名称。
     var showsNames = true { didSet { if !showsNames { hideNames() } } }
 
     private func showName(_ cell: RailCell) {
         cell.onHover = { [weak self] cell, isHovering in
             guard let self else { return }
-            if isHovering, self.drag == nil, self.showsNames, !self.popupMenu.isOpen {
+            if isHovering, self.drag == nil, self.showsNames, !self.popupMenu.isOpen, !self.renameCard.isOpen {
                 self.presentName(of: cell)
             } else {
                 self.nameTag.hide(for: cell)
@@ -545,8 +601,26 @@ final class RailView: PlateView {
     /// 菜单、面板弹出或开始拖动时，立即让出位置。
     func hideNames() {
         nameTag.hide()
+        closePopups()
+    }
+
+    /// 底板移动、收起或改变大小后，这些卡片的位置不再成立。
+    func closePopups() {
         windowList.close()
         popupMenu.close()
+        renameCard.close()
+    }
+
+    /// 从产品图标旁边打开菜单。
+    func openMenu(_ entries: [RailMenu.Entry], name: String) {
+        hideNames()
+        popupMenu.open(entries, name: name, for: logo, palette: palette)
+    }
+
+    /// 在产品图标旁边输入窗口的名称，确认后调用 `onSave`。
+    func openRename(_ name: String, placeholder: String, onSave: @escaping (String) -> Void) {
+        hideNames()
+        renameCard.open(name, placeholder: placeholder, beside: logo, palette: palette, onSave: onSave)
     }
 
     /// 指针是否在侧栏上。
@@ -586,7 +660,8 @@ final class RailView: PlateView {
         layer?.cornerCurve = .continuous
         reloadUpdate()
         [add, settings].forEach { $0.apply(palette) }
-        logo.palette = palette
+        logo.apply(palette)
+        seam.palette = palette
 
         var reusable = Dictionary(uniqueKeysWithValues: cells.map { ($0.app.id, $0) })
         let known = cells.count
@@ -696,11 +771,12 @@ final class RailView: PlateView {
         super.layout()
         let width = bounds.width
         let button: CGFloat = 52
-        logo.frame = NSRect(x: 0, y: 14, width: width, height: 50)
+        logo.frame = NSRect(x: width / 2 - 26, y: 10, width: 52, height: 36)
+        seam.frame = NSRect(x: 0, y: 49, width: width, height: 14)
         settings.frame = NSRect(x: 0, y: bounds.height - button - 6, width: width, height: button)
         update.frame = settings.frame.offsetBy(dx: 0, dy: -button)
         let bottom = update.isHidden ? settings.frame.minY : update.frame.minY
-        let top = logo.frame.maxY - 9
+        let top = seam.frame.maxY - 8
         scroll.frame = NSRect(x: 0, y: top, width: width, height: max(0, bottom - top - 4))
         layoutCells()
     }

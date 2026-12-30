@@ -157,8 +157,7 @@ final class HostPanelController {
             if serverOrigin == nil {
                 growth?.hostChanged(to: nil)
                 rail.nameTag.hostChanged(to: nil)
-                rail.windowList.close()
-                rail.popupMenu.close()
+                rail.closePopups()
             }
             serverOrigin = frame.origin
             return
@@ -170,8 +169,7 @@ final class HostPanelController {
             growth?.hostChanged(to: panel.isVisible ? panel.frame : nil)
             rail.nameTag.hostChanged(to: panel.isVisible ? panel.frame : nil)
             if !panel.isVisible || panel.frame != previous {
-                rail.windowList.close()
-                rail.popupMenu.close()
+                rail.closePopups()
             }
             updateOpening()
         }

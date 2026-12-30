@@ -112,7 +112,7 @@ private final class WindowListView: NSView {
     override func draw(_ dirtyRect: NSRect) { PopupCard.draw(in: bounds, name: name, seamY: seamY, palette: palette) }
 }
 
-/// 从侧栏图标旁弹出的卡片：窗口列表和右键菜单共用。
+/// 从侧栏图标旁弹出的卡片：窗口列表、菜单和重命名共用。
 @MainActor
 enum PopupCard {
     /// 面板边缘留给投影和缝线。
@@ -147,10 +147,31 @@ enum PopupCard {
         }
 
         guard let name else { return }
-        let label = NSAttributedString(string: name, attributes: [
-            .font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: palette.secondaryText
-        ])
-        label.draw(at: NSPoint(x: card.minX + 20, y: card.maxY - 24))
+        header(name, color: palette.secondaryText).draw(with: NSRect(x: card.minX + 20, y: card.maxY - 24, width: card.width - 34, height: 15),
+                   options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+    }
+
+    private static func header(_ name: String, color: NSColor) -> NSAttributedString {
+        NSAttributedString(string: name, attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: color])
+    }
+
+    /// 完整显示顶部名称需要的内容宽度。
+    static func headerWidth(_ name: String) -> CGFloat { ceil(header(name, color: .black).size().width) + 24 }
+
+    /// 从 `cell` 旁边缝出来时的位置，`seam` 是缝线的屏幕高度。
+    static func place(_ size: NSSize, beside cell: NSView) -> (origin: NSPoint, seam: CGFloat)? {
+        guard let window = cell.window else { return nil }
+        let center = window.convertPoint(toScreen: cell.convert(NSPoint(x: cell.bounds.midX, y: cell.bounds.midY), to: nil))
+        return (NSPoint(x: center.x + 48 - inset, y: center.y + 34 - size.height + inset), center.y)
+    }
+
+    /// 不让卡片超出 `point` 所在的屏幕。
+    static func fit(_ origin: NSPoint, size: NSSize, near point: NSPoint) -> NSPoint {
+        guard let visible = (NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main)?.visibleFrame else { return origin }
+        return NSPoint(
+            x: min(max(origin.x, visible.minX - inset), visible.maxX - size.width + inset),
+            y: min(max(origin.y, visible.minY - inset), visible.maxY - size.height + inset)
+        )
     }
 }
 

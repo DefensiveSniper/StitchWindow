@@ -5,14 +5,24 @@ public enum Theme: String, Codable, CaseIterable, Sendable {
     case system, light, dark
 }
 
-/// 一个 StitchWindow 窗口里的应用，按侧栏顺序排列，以及它们共用的窗口尺寸（不含侧栏和外框）。
+/// 一个 StitchWindow 窗口里的应用，按侧栏顺序排列，以及它们共用的窗口尺寸（不含侧栏和外框）和名称。
 public struct WindowEntry: Equatable, Sendable {
     public var hostedApps: [HostedAppEntry]
     public var sharedWindowSize: CGSize?
+    /// 用户起的名称，为空时按里面的应用称呼。
+    public private(set) var name: String?
 
-    public init(hostedApps: [HostedAppEntry] = [], sharedWindowSize: CGSize? = nil) {
+    public init(hostedApps: [HostedAppEntry] = [], sharedWindowSize: CGSize? = nil, name: String? = nil) {
         self.hostedApps = hostedApps
         self.sharedWindowSize = sharedWindowSize
+        self.name = name.flatMap(Self.tidied)
+    }
+
+    /// 名称只占一行，太长的部分在菜单里也显示不下。只有空白时等于没有名称。
+    private static func tidied(_ name: String) -> String? {
+        let words = name.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
+        let line = words.joined(separator: " ").prefix(40)
+        return line.isEmpty ? nil : String(line)
     }
 }
 
@@ -78,6 +88,7 @@ extension WindowEntry: Codable {
     private enum Key: String, CodingKey {
         case hostedApps = "hosted_apps"
         case sharedWindowSize = "shared_window_size"
+        case name = "window_name"
     }
 
     public init(from decoder: Decoder) throws {
@@ -87,12 +98,14 @@ extension WindowEntry: Codable {
         if let value = try? fields.decode(CGSize.self, forKey: .sharedWindowSize), value.width > 0, value.height > 0 {
             sharedWindowSize = value
         }
+        name = (try? fields.decode(String.self, forKey: .name)).flatMap(Self.tidied)
     }
 
     public func encode(to encoder: Encoder) throws {
         var fields = encoder.container(keyedBy: Key.self)
         try fields.encode(hostedApps, forKey: .hostedApps)
         try fields.encodeIfPresent(sharedWindowSize, forKey: .sharedWindowSize)
+        try fields.encodeIfPresent(name, forKey: .name)
     }
 }
 

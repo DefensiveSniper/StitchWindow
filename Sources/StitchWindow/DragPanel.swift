@@ -2,7 +2,7 @@ import AppKit
 
 /// 拖入蒙版和拖出图标跨进程显示，透明面板不接管鼠标和焦点。
 @MainActor
-final class DragPanel: NSPanel {
+class DragPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }

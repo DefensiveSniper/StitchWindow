@@ -15,13 +15,6 @@ final class StitchWindows {
             self.entry = entry
         }
 
-        /// 菜单里用里面的应用称呼窗口。
-        @MainActor var title: String {
-            let names = entry.hostedApps.map { StitchController.displayName($0.path) }
-            if names.isEmpty { return "空窗口" }
-            return names.prefix(3).joined(separator: "、") + (names.count > 3 ? " 等 \(names.count) 个" : "")
-        }
-
         var ids: [String] { entry.hostedApps.map(\.bundleID) }
     }
 
@@ -78,7 +71,7 @@ final class StitchWindows {
 
     /// 外观或窗口列表变化后告诉所有窗口。
     func refresh() {
-        let all = seats.map { WindowSummary(id: $0.id, title: $0.title, apps: $0.ids) }
+        let all = seats.map { WindowSummary(id: $0.id, title: $0.entry.title, apps: $0.ids) }
         for seat in seats {
             let others = all.filter { $0.id != seat.id && !(($0.id == 0) && $0.apps.isEmpty) }
             let update = WindowCommand.update(theme: settings.preferences.theme, others: others)
@@ -145,6 +138,7 @@ final class StitchWindows {
             receive(HostedAppEntry(bundleID: id, path: path), for: move, from: seat, origin: origin, hidden: hidden,
                     opening: move.opening || (seat.ids == [id] && !hidden))
         case .showSettings: showSettings()
+        case .quit: NSApp.terminate(nil)
         case .notice(let text): settings.onNotice(text)
         }
     }
@@ -245,11 +239,23 @@ final class StitchWindows {
                 if let self { self.send(.show, to: listed.first ?? self.seats[0]) }
             }]
             : listed.map { seat in
-                ActionItem(seat.title, isOn: seat === current) { [weak self] in self?.send(.show, to: seat) }
+                ActionItem(seat.entry.title, isOn: seat === current) { [weak self] in self?.send(.show, to: seat) }
             }
         items.append(.separator())
         items.append(ActionItem("新建窗口") { [weak self] in self?.open() })
         return items
+    }
+}
+
+extension WindowEntry {
+    /// 菜单里对窗口的称呼。
+    @MainActor var title: String { name ?? automaticTitle }
+
+    /// 没有起名时用里面的应用称呼。
+    @MainActor var automaticTitle: String {
+        let names = hostedApps.map { StitchController.displayName($0.path) }
+        if names.isEmpty { return "空窗口" }
+        return names.prefix(3).joined(separator: "、") + (names.count > 3 ? " 等 \(names.count) 个" : "")
     }
 }
 

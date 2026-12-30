@@ -48,6 +48,8 @@ public enum WindowReport: Codable, Equatable, Sendable {
     /// 用户关掉了窗口里唯一的应用。
     case emptied
     case showSettings
+    /// 退出整个 StitchWindow，不只是这个窗口。
+    case quit
     case notice(String)
 }
 

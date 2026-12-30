@@ -42,6 +42,24 @@ final class PreferencesTests: XCTestCase {
         XCTAssertNil(single["more_windows"])
     }
 
+    func testWindowNamesAreTidiedAndOmittedWhenEmpty() throws {
+        let app = HostedAppEntry(bundleID: "a", path: "/a.app")
+        XCTAssertEqual(WindowEntry(name: "  工作\n 沟通 ").name, "工作 沟通")
+        XCTAssertEqual(WindowEntry(name: String(repeating: "长", count: 60)).name?.count, 40)
+        for name in [nil, "", " \n "] {
+            let entry = WindowEntry(hostedApps: [app], name: name)
+            XCTAssertNil(entry.name)
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(entry)) as? [String: Any])
+            XCTAssertEqual(Array(json.keys), ["hosted_apps"])
+        }
+        // 名称无效时不影响其他内容。
+        for name in ["3", "null", "\" \""] {
+            let window = try decode(#"{"hosted_apps":[{"bundle_id":"a","path":"/a.app"}],"window_name":\#(name)}"#).windows[0]
+            XCTAssertNil(window.name)
+            XCTAssertEqual(window.hostedApps, [app])
+        }
+    }
+
     func testAnAppBelongsToOnlyOneWindow() throws {
         func windows(_ first: [String], _ others: [String]...) throws -> [[String]] {
             func list(_ ids: [String]) -> String {
@@ -68,8 +86,8 @@ final class PreferencesTests: XCTestCase {
         var preferences = Preferences()
         preferences.theme = .light
         preferences.windows = [
-            WindowEntry(hostedApps: [HostedAppEntry(bundleID: "b", path: "/b.app")], sharedWindowSize: CGSize(width: 900, height: 700)),
-            WindowEntry(hostedApps: [HostedAppEntry(bundleID: "c", path: "/c.app")])
+            WindowEntry(hostedApps: [HostedAppEntry(bundleID: "b", path: "/b.app")], sharedWindowSize: CGSize(width: 900, height: 700), name: "工作"),
+            WindowEntry(hostedApps: [HostedAppEntry(bundleID: "c", path: "/c.app")], name: "聊天 💬")
         ]
         try file.write(preferences)
         XCTAssertTrue(file.exists)

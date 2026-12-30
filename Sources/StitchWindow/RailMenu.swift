@@ -2,7 +2,7 @@ import AppKit
 import Carbon.HIToolbox
 import StitchWindowCore
 
-/// 侧栏的右键菜单，与悬停时的窗口列表同一样式。
+/// 侧栏的菜单，与悬停时的窗口列表同一样式。右键图标、空白处或点产品图标时打开。
 ///
 /// 面板不取得键盘焦点，正在使用的应用不会失去输入状态。方向键、回车和 Esc 只在菜单打开时由本应用接收。
 @MainActor
@@ -30,6 +30,9 @@ final class RailMenu {
     private var monitors: [Any] = []
     private var observer: NSObjectProtocol?
     private var pressedAt = NSPoint.zero
+    private weak var owner: NSView?
+    /// 最近一次在菜单外按下鼠标而收起的时间。
+    private var dismissedAt: TimeInterval?
     /// 打开时接收按键，收起时归还。
     var captureKeys: ([Int: () -> Void]?) -> Void = { _ in }
 
@@ -62,7 +65,7 @@ final class RailMenu {
                 rows.append(row)
             }
         }
-        let width = min(max(rows.map(\.fittingWidth).max() ?? 0, 150), Self.maxWidth)
+        let width = min(max(rows.map(\.fittingWidth).max() ?? 0, name.map(PopupCard.headerWidth) ?? 0, 150), Self.maxWidth)
         let edge = Self.inset + Self.padding
         let size = NSSize(width: width + edge * 2, height: height + header + edge * 2)
         for row in rows {
@@ -70,21 +73,12 @@ final class RailMenu {
         }
 
         pressedAt = NSEvent.mouseLocation
-        var origin: NSPoint
-        var seam: CGFloat?
-        if let cell, let window = cell.window {
-            let center = window.convertPoint(toScreen: cell.convert(NSPoint(x: cell.bounds.midX, y: cell.bounds.midY), to: nil))
-            origin = NSPoint(x: center.x + 48 - Self.inset, y: center.y + 34 - size.height + Self.inset)
-            seam = center.y
-        } else {
-            origin = NSPoint(x: pressedAt.x - Self.inset + 2, y: pressedAt.y - size.height + Self.inset - 2)
-        }
-        if let visible = (NSScreen.screens.first { $0.frame.contains(pressedAt) } ?? NSScreen.main)?.visibleFrame {
-            origin.x = min(max(origin.x, visible.minX - Self.inset), visible.maxX - size.width + Self.inset)
-            origin.y = min(max(origin.y, visible.minY - Self.inset), visible.maxY - size.height + Self.inset)
-        }
+        owner = cell
+        let place = cell.flatMap { PopupCard.place(size, beside: $0) }
+        let corner = place?.origin ?? NSPoint(x: pressedAt.x - Self.inset + 2, y: pressedAt.y - size.height + Self.inset - 2)
+        let origin = PopupCard.fit(corner, size: size, near: pressedAt)
         panel.setFrame(NSRect(origin: origin, size: size), display: false)
-        view.show(rows, name: name, lines: lines.map { size.height - edge - header - $0 }, seamY: seam.map { $0 - origin.y }, palette: palette)
+        view.show(rows, name: name, lines: lines.map { size.height - edge - header - $0 }, seamY: place.map { $0.seam - origin.y }, palette: palette)
         panel.orderFrontRegardless()
         watch()
         captureKeys([
@@ -105,6 +99,9 @@ final class RailMenu {
         captureKeys(nil)
         panel.orderOut(nil)
     }
+
+    /// 菜单是不是刚被这次按下收起的。再点一次打开它的按钮时只收起，不重新打开。
+    func wasDismissed(for cell: NSView, by press: TimeInterval?) -> Bool { press != nil && press == dismissedAt && owner === cell }
 
     // MARK: - 选择
 
@@ -151,7 +148,9 @@ final class RailMenu {
             let point = NSEvent.mouseLocation
             if hypot(point.x - pressedAt.x, point.y - pressedAt.y) > 5 { row(at: point)?.pick() }
         default:
-            if event.window !== panel || !view.contains(event.locationInWindow) { close() }
+            guard event.window !== panel || !view.contains(event.locationInWindow) else { return }
+            dismissedAt = event.timestamp
+            close()
         }
     }
 }

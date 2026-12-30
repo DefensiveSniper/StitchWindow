@@ -70,6 +70,11 @@ final class StitchWindow {
         [("新建窗口", .open)] + (others.isEmpty ? [] : [("关闭这个窗口", .close)])
     }
 
+    private func rename() {
+        let entry = controller.entry
+        host.rail.openRename(entry.name ?? "", placeholder: entry.automaticTitle) { [controller] in controller.rename($0) }
+    }
+
     /// Dock 菜单由系统绘制。
     func dockItems() -> [NSMenuItem] {
         windowActions.map { action in ActionItem(action.title) { [report] in report(action.report) } }
@@ -111,6 +116,14 @@ extension StitchWindow: RailViewDelegate {
     func railShowUpdate() { host.showUpdate() }
     func railMenuItems(for id: String?) -> [RailMenu.Entry] {
         id.map(moveItems) ?? windowActions.map { action in .item(action.title) { [report] in report(action.report) } }
+    }
+    var railHasMenu: Bool { true }
+    func railShowMenu() {
+        let rename = RailMenu.Entry.item("重命名当前窗口分组") { [weak self] in self?.rename() }
+        host.rail.openMenu([
+            .item("新建窗口") { [report] in report(.open) }, rename, .separator,
+            .item("退出 StitchWindow") { [report] in report(.quit) }
+        ], name: controller.entry.title)
     }
     func railCaptureKeys(_ keys: [Int: () -> Void]?) { settings.captureKeys(keys, for: host.rail.popupMenu) }
 }
