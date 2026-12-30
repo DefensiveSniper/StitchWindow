@@ -1,7 +1,7 @@
 import Foundation
 
 /// 形如 1.2.3 的版本号，可以带前缀 v。末尾缺少的部分按 0 处理。
-public struct AppVersion: Comparable, Sendable, CustomStringConvertible {
+public struct AppVersion: Comparable, Codable, Sendable, CustomStringConvertible {
     private let parts: [Int]
 
     public init?(_ text: String) {
@@ -23,7 +23,7 @@ public struct AppVersion: Comparable, Sendable, CustomStringConvertible {
 }
 
 /// GitHub 上的一个正式版本。
-public struct Release: Equatable, Sendable {
+public struct Release: Equatable, Codable, Sendable {
     public let version: AppVersion
     /// 安装包。由版本标签拼出，不使用返回内容里的地址。
     public let archive: URL
@@ -54,6 +54,21 @@ public struct Release: Equatable, Sendable {
                 .trimmingCharacters(in: .whitespaces)
             return text.hasSuffix("。") ? String(text.dropLast()) : text
         }
+    }
+}
+
+/// 可以安装的新版本，以及安装的进展。
+public struct PendingUpdate: Equatable, Codable, Sendable {
+    public var release: Release
+    /// 正在下载时的进度，还没有开始时为空。
+    public var percent: Int?
+    /// 上次更新失败的原因。
+    public var problem: String?
+
+    public init(release: Release, percent: Int? = nil, problem: String? = nil) {
+        self.release = release
+        self.percent = percent
+        self.problem = problem
     }
 }
 

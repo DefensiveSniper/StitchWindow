@@ -29,8 +29,10 @@ final class StitchWindow {
             if let origin { controller.place(at: origin) }
             reload()
             controller.start(waiting: waiting, relayed: relayed, hidden: hidden, parked: parked)
-        case .update(let theme, let others):
+        case .update(let theme, let others, let release):
             settings.follow(theme: theme)
+            // 主进程的窗口与更新程序在一起，不需要转达。
+            if relayed { settings.updates.follow(release) }
             self.others = others
             reload()
         case .show: controller.showMain(relayed: relayed)

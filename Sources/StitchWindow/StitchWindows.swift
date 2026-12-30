@@ -95,7 +95,7 @@ final class StitchWindows {
         let all = seats.map { WindowSummary(id: $0.id, title: $0.entry.title, apps: $0.ids) }
         for seat in seats {
             let others = all.filter { $0.id != seat.id && !(($0.id == 0) && $0.apps.isEmpty) }
-            let update = WindowCommand.update(theme: settings.preferences.theme, others: others)
+            let update = WindowCommand.update(theme: settings.preferences.theme, others: others, release: settings.updates.pending)
             deliver(update, to: seat)
         }
     }
@@ -191,6 +191,7 @@ final class StitchWindows {
             receive(HostedAppEntry(bundleID: id, path: path), for: move, from: seat, origin: origin, hidden: hidden,
                     opening: move.opening || (seat.ids == [id] && !hidden))
         case .showSettings: showSettings()
+        case .installUpdate: settings.updates.install()
         // 请求来自窗口自己的菜单，等它处理完这次点击再收起。
         case .quit: DispatchQueue.main.async { [weak self] in self?.quit(seat) }
         case .notice(let text): settings.onNotice(text)

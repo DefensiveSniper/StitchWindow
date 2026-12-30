@@ -21,6 +21,23 @@ final class UpdateChecker {
     }
     /// 上次更新失败的原因。
     private(set) var problem: String?
+    /// 侧栏需要显示的内容。
+    var pending: PendingUpdate? {
+        switch state {
+        case .available(let release): return PendingUpdate(release: release, problem: problem)
+        case .installing(let release, let percent): return PendingUpdate(release: release, percent: percent)
+        default: return nil
+        }
+    }
+    /// 其他窗口的进程自己不检查也不安装，跟着主进程显示，点更新时交给它。
+    var onInstall: (() -> Void)?
+
+    func follow(_ pending: PendingUpdate?) {
+        problem = pending?.problem
+        state = pending.map { update in
+            update.percent.map { .installing(update.release, percent: $0) } ?? .available(update.release)
+        } ?? .idle
+    }
     private let onChange: () -> Void
     private var timer: Timer?
     private var lastCheck = Date.distantPast
@@ -85,6 +102,7 @@ final class UpdateChecker {
     /// 下载并替换应用，成功后重新打开。
     func install() {
         guard case .available(let release) = state else { return }
+        if let onInstall { return onInstall() }
         problem = nil
         state = .installing(release, percent: 0)
         Task {

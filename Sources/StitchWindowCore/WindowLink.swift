@@ -20,8 +20,8 @@ public enum WindowCommand: Codable, Equatable, Sendable {
     /// `hidden` 是移过来时仍隐藏着的应用，第一次用到时再显示。
     /// `parked` 表示开启台前调度时先停在左侧缩略图里，不改变前台。
     case start(WindowEntry, waiting: Bool, origin: CGPoint?, hidden: [String], parked: Bool)
-    /// 外观或其他窗口有变化。
-    case update(theme: Theme, others: [WindowSummary])
+    /// 外观、其他窗口或新版本有变化。
+    case update(theme: Theme, others: [WindowSummary], release: PendingUpdate?)
     case show
     /// 按下快捷键。
     case press(position: Int)
@@ -52,6 +52,8 @@ public enum WindowReport: Codable, Equatable, Sendable {
     /// 用户关掉了窗口里唯一的应用。
     case emptied
     case showSettings
+    /// 安装新版本。下载和替换由主进程完成。
+    case installUpdate
     /// 只退出这个窗口，分组留着。
     case quit
     case notice(String)

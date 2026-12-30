@@ -25,7 +25,9 @@ final class WindowDelegate: NSObject, NSApplicationDelegate {
 
     private func receive(_ command: WindowCommand) {
         if case .start(let entry, _, _, _, _) = command, window == nil {
-            window = StitchWindow(settings: AppSettings(theme: .system), entry: entry) { [weak self] in self?.report($0) }
+            let settings = AppSettings(theme: .system)
+            settings.updates.onInstall = { [weak self] in self?.report(.installUpdate) }
+            window = StitchWindow(settings: settings, entry: entry) { [weak self] in self?.report($0) }
         }
         window?.perform(command, relayed: true)
     }
