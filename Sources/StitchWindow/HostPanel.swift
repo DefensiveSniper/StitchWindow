@@ -162,7 +162,7 @@ final class HostPanelController {
             serverOrigin = frame.origin
             return
         }
-        welcome.isHidden = mode != .standalone
+        welcome.isHidden = mode != .standalone && mode != .parked
         let previous = panel.frame
         defer {
             serverOrigin = nil
@@ -191,6 +191,12 @@ final class HostPanelController {
                     plate.needsDisplay = true
                 }
             }
+        case .parked:
+            guard let frame else { return }
+            panel.setFrame(Screens.toAppKit(frame), display: true)
+            layout()
+            // 排在所有窗口后面，系统会直接把它收进缩略图，不影响台前。
+            if !panel.isVisible { panel.orderBack(nil) }
         case .standalone:
             let size = NSSize(
                 width: Metrics.railWidth + Metrics.standaloneContentSize.width,
@@ -346,6 +352,16 @@ final class WelcomeView: PlateView {
         detail.textColor = palette.secondaryText
         let symbol: String
         button.isHidden = controller.isGrouping
+        if controller.mode == .parked, let app = controller.apps.first {
+            // 缩略图里最先看到的就是这里，用应用图标说明是哪一组。
+            heading.stringValue = controller.apps.map(\.name).joined(separator: "、")
+            detail.stringValue = ""
+            button.title = "打开"
+            // 缩略图只有窗口的十分之一大，图标要足够大才认得出。
+            let source = controller.icon(for: app)
+            icon.image = NSImage(size: NSSize(width: 288, height: 288), flipped: false) { source.draw(in: $0); return true }
+            return
+        }
         if controller.isGrouping {
             symbol = "squares.leading.rectangle"
             heading.stringValue = "正在整理窗口"
@@ -365,6 +381,7 @@ final class WelcomeView: PlateView {
     }
 
     @objc private func primaryAction() {
+        if controller.mode == .parked { return controller.showMain() }
         guard !controller.isTrusted else { return showApps() }
         AX.openTrustSettings()
     }

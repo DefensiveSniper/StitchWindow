@@ -67,7 +67,7 @@ final class StitchWindows {
     func start() {
         refresh()
         // 只有第一个窗口在启动时取得前台，其他窗口等用户切到其中的应用时再出现，避免启动时来回跳动。
-        local?.perform(.start(seats[0].entry, waiting: false, origin: nil, hidden: []), relayed: false)
+        local?.perform(.start(seats[0].entry, waiting: false, origin: nil, hidden: [], parked: false), relayed: false)
         for seat in seats.dropFirst() { launch(seat, waiting: true) }
     }
 
@@ -92,13 +92,13 @@ final class StitchWindows {
 
     // MARK: - 与窗口往来
 
-    private func launch(_ seat: Seat, waiting: Bool, origin: CGPoint? = nil, hidden: [String] = []) {
+    private func launch(_ seat: Seat, waiting: Bool, origin: CGPoint? = nil, hidden: [String] = [], parked: Bool = false) {
         guard !isOpen(seat) else { return }
         guard seat.id != 0 else {
             NSApp.setActivationPolicy(.regular)
             local = makeLocal()
             refresh()
-            local?.perform(.start(seat.entry, waiting: waiting, origin: origin, hidden: hidden), relayed: false)
+            local?.perform(.start(seat.entry, waiting: waiting, origin: origin, hidden: hidden, parked: parked), relayed: false)
             return
         }
         do {
@@ -113,7 +113,7 @@ final class StitchWindows {
         } catch {
             return settings.onNotice("无法打开窗口：\(error.localizedDescription)")
         }
-        seat.process?.send(.start(seat.entry, waiting: waiting, origin: origin, hidden: hidden))
+        seat.process?.send(.start(seat.entry, waiting: waiting, origin: origin, hidden: hidden, parked: parked))
         refresh()
     }
 
@@ -182,14 +182,14 @@ final class StitchWindows {
         append(WindowEntry(), origin: nil)
     }
 
-    /// `waiting` 时窗口先不出现，等用户点它的 Dock 图标或其中的应用。
+    /// `waiting` 时不改变前台。开启台前调度时新窗口停在左侧缩略图里，关闭时等用户点它的 Dock 图标或其中的应用再出现。
     private func append(_ entry: WindowEntry, origin: CGPoint?, waiting: Bool = false, hidden: [String] = []) {
         let seat = Seat(id: nextID, entry: entry)
         nextID += 1
         seats.append(seat)
         if !waiting { current = seat }
         save()
-        launch(seat, waiting: waiting, origin: origin, hidden: hidden)
+        launch(seat, waiting: waiting, origin: origin, hidden: hidden, parked: waiting)
         onChange()
     }
 

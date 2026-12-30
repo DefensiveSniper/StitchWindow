@@ -24,7 +24,7 @@ final class WindowDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func receive(_ command: WindowCommand) {
-        if case .start(let entry, _, _, _) = command, window == nil {
+        if case .start(let entry, _, _, _, _) = command, window == nil {
             window = StitchWindow(settings: AppSettings(theme: .system), entry: entry) { [weak self] in self?.report($0) }
         }
         window?.perform(command, relayed: true)
@@ -37,7 +37,7 @@ final class WindowDelegate: NSObject, NSApplicationDelegate {
         try? FileHandle.standardOutput.write(contentsOf: data)
     }
 
-    func applicationDidBecomeActive(_ notification: Notification) { window?.controller.reorder() }
+    func applicationDidBecomeActive(_ notification: Notification) { window?.controller.becameActive() }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         window?.controller.showMain()

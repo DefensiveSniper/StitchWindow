@@ -25,10 +25,10 @@ final class StitchWindow {
     /// 执行主进程的请求。`relayed` 表示用户操作的是另一个进程的界面。
     func perform(_ command: WindowCommand, relayed: Bool) {
         switch command {
-        case .start(_, let waiting, let origin, let hidden):
+        case .start(_, let waiting, let origin, let hidden, let parked):
             if let origin { controller.place(at: origin) }
             reload()
-            controller.start(waiting: waiting, relayed: relayed, hidden: hidden)
+            controller.start(waiting: waiting, relayed: relayed, hidden: hidden, parked: parked)
         case .update(let theme, let others):
             settings.follow(theme: theme)
             self.others = others

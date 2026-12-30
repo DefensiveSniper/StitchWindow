@@ -18,7 +18,8 @@ public struct WindowSummary: Codable, Equatable, Sendable {
 public enum WindowCommand: Codable, Equatable, Sendable {
     /// 开始管理应用。`waiting` 时先不出现，`origin` 是应用窗口左上角的位置。
     /// `hidden` 是移过来时仍隐藏着的应用，第一次用到时再显示。
-    case start(WindowEntry, waiting: Bool, origin: CGPoint?, hidden: [String])
+    /// `parked` 表示开启台前调度时先停在左侧缩略图里，不改变前台。
+    case start(WindowEntry, waiting: Bool, origin: CGPoint?, hidden: [String], parked: Bool)
     /// 外观或其他窗口有变化。
     case update(theme: Theme, others: [WindowSummary])
     case show

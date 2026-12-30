@@ -7,6 +7,8 @@ enum HostMode: Equatable {
     case stitched
     /// 没有可贴合的窗口，独立显示引导内容。
     case standalone
+    /// 底板单独停在台前调度的缩略图里，应用还隐藏着，点开后再合到一起。
+    case parked
     /// 应用被最小化、隐藏、全屏或关闭，底板随之收起。
     case hidden
 }
@@ -185,7 +187,7 @@ final class StitchController {
 
     // MARK: - 生命周期
 
-    func start(waiting: Bool = false, relayed: Bool = false, hidden: [String] = []) {
+    func start(waiting: Bool = false, relayed: Bool = false, hidden: [String] = [], parked: Bool = false) {
         isWaiting = waiting
         isRelayed = relayed
         arrivals = Set(hidden)
@@ -221,7 +223,7 @@ final class StitchController {
             MainActor.assumeIsolated { self?.reconcileActive() }
         }
         updateStageMode()
-        setMode(waiting ? .hidden : .standalone)
+        setMode(!waiting ? .standalone : parked && stageEnabled && parkingFrame != nil ? .parked : .hidden)
         scan()
     }
 
@@ -1053,8 +1055,14 @@ final class StitchController {
         applyHost()
     }
 
+    /// 缩略图里的底板与合组后同样大小、同样位置，点开时不会跳动。
+    private var parkingFrame: CGRect? {
+        guard let sharedOrigin, let sharedWindowSize else { return nil }
+        return host(for: fitted(CGRect(origin: sharedOrigin, size: sharedWindowSize)))
+    }
+
     private func applyHost(dragging: Bool = false) {
-        let frame = mode == .stitched ? clientFrame.map(host(for:)) : nil
+        let frame = mode == .stitched ? clientFrame.map(host(for:)) : mode == .parked ? parkingFrame : nil
         delegate?.stitchApplyHost(mode: mode, frame: frame, dragging: dragging)
     }
 
@@ -1074,6 +1082,13 @@ final class StitchController {
     }
 
     func reorder() { orderHost() }
+
+    /// 用户点了缩略图里的底板时，把里面的应用也带出来。
+    func becameActive() {
+        guard mode == .parked else { return reorder() }
+        guard !isGrouping, !isSwitching else { return }
+        showMain()
+    }
 
     /// 菜单弹出期间主线程只处理菜单事件，因此必须同步排好。
     func reorderNow() {
@@ -1111,6 +1126,8 @@ final class StitchController {
         grouped.removeAll()
         unconfirmedWindows.removeAll()
         delegate?.stitchSetGrouped(enabled)
+        // 关闭台前调度后没有缩略图，底板不能单独留在桌面上。
+        if !enabled, mode == .parked { setMode(.hidden) }
         if enabled {
             hiddenByUs.keys.forEach { NSRunningApplication(processIdentifier: $0)?.unhide() }
             hiddenByUs.removeAll()
