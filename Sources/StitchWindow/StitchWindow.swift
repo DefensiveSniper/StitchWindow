@@ -37,6 +37,8 @@ final class StitchWindow {
             reload()
         case .show: controller.showMain(relayed: relayed)
         case .press(let position): controller.press(position: position, relayed: relayed)
+        case .cycle(let forward, let throughWindows):
+            controller.cycle(forward: forward, throughWindows: throughWindows, relayed: relayed)
         case .receive(let path, let hidden, let opening):
             controller.receive(URL(fileURLWithPath: path), hidden: hidden, opening: opening, relayed: relayed)
         case .handOver(let id):

@@ -68,7 +68,33 @@ public struct HostedApp: Identifiable, Equatable, Sendable {
     }
 }
 
+/// 循环切换经过的一站。`window` 为空时沿用应用当前的窗口。
+public struct CycleStop: Equatable, Sendable {
+    public let app: String
+    public let window: Int?
+
+    public init(app: String, window: Int? = nil) {
+        self.app = app
+        self.window = window
+    }
+}
+
 public extension Array where Element == HostedApp {
+    /// 从 `current` 出发沿侧栏走到的下一站，到头后从另一端继续。没有别的可去时为空。
+    ///
+    /// 跳过 `canShow` 为否的应用。`throughWindows` 时依次经过每个应用的每一扇窗口。
+    func stop(after current: CycleStop, forward: Bool, throughWindows: Bool, canShow: (HostedApp) -> Bool) -> CycleStop? {
+        // 当前应用即使已经不能显示，也要留着它的位置作为起点。
+        let stops = filter { $0.id == current.app || canShow($0) }.flatMap { app in
+            throughWindows && app.windows.count > 1 ? app.windows.map { CycleStop(app: app.id, window: $0.id) } : [CycleStop(app: app.id)]
+        }
+        let window = current.window ?? first { $0.id == current.app }?.currentWindow
+        guard let from = stops.firstIndex(where: { $0.app == current.app && ($0.window == nil || $0.window == window) })
+                ?? stops.firstIndex(where: { $0.app == current.app }) else { return forward ? stops.first : stops.last }
+        guard stops.count > 1 else { return nil }
+        return stops[(from + (forward ? 1 : stops.count - 1)) % stops.count]
+    }
+
     /// 把应用移到移除自身后的第 `index` 位，越界时取两端。
     mutating func move(id: String, to index: Int) {
         guard let from = firstIndex(where: { $0.id == id }) else { return }

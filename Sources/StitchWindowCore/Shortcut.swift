@@ -69,6 +69,52 @@ extension Shortcut: Codable {
     }
 }
 
+/// 快捷键要做的事。
+public enum ShortcutAction: Hashable, Sendable {
+    /// 切换到侧栏中的一个位置，从 0 开始。
+    case position(Int)
+    /// 沿侧栏向上或向下循环切换。
+    case previous, next
+}
+
+/// 循环切换的快捷键，`nil` 表示没有设置。
+public struct CycleShortcuts: Equatable, Sendable {
+    /// ⌘⌥↑ 和 ⌘⌥↓。
+    public static let standard = CycleShortcuts(
+        previous: Shortcut(keyCode: 126, modifiers: [.command, .option]), next: Shortcut(keyCode: 125, modifiers: [.command, .option])
+    )
+
+    public var previous: Shortcut?
+    public var next: Shortcut?
+
+    public init(previous: Shortcut?, next: Shortcut?) {
+        self.previous = previous
+        self.next = next
+    }
+}
+
+extension CycleShortcuts: Codable {
+    private enum Key: String, CodingKey { case previous, next }
+
+    /// 缺少或无效的一项用默认值，明确写成空的表示已清除。
+    public init(from decoder: Decoder) throws {
+        self = .standard
+        let fields = try decoder.container(keyedBy: Key.self)
+        func read(_ key: Key, or standard: Shortcut?) -> Shortcut? {
+            if (try? fields.decodeNil(forKey: key)) == true { return nil }
+            return (try? fields.decode(Shortcut.self, forKey: key)) ?? standard
+        }
+        previous = read(.previous, or: previous)
+        next = read(.next, or: next)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: Key.self)
+        try fields.encode(previous, forKey: .previous)
+        try fields.encode(next, forKey: .next)
+    }
+}
+
 /// 侧栏前十个位置各自的快捷键。对应的是位置，不是具体应用。
 public struct ShortcutTable: Equatable, Sendable {
     public static let count = 10
@@ -82,11 +128,6 @@ public struct ShortcutTable: Equatable, Sendable {
 
     public mutating func set(_ shortcut: Shortcut?, at position: Int) {
         slots[position] = shortcut
-    }
-
-    /// 已经使用 `shortcut` 的其他位置。
-    public func position(using shortcut: Shortcut, except position: Int) -> Int? {
-        slots.indices.first { $0 != position && slots[$0] == shortcut }
     }
 }
 

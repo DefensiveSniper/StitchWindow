@@ -47,9 +47,16 @@ final class StitchWindows {
         current = seats[0]
         if seats[0].isLocal { local = makeLocal() }
         DockName.reset(in: settings.windowsFolder)
-        settings.onShortcut = { [weak self] in
-            if let self { self.send(.press(position: $0), to: self.current) }
+        settings.onShortcut = { [weak self] in self?.perform($0) }
+    }
+
+    private func perform(_ action: ShortcutAction) {
+        let command: WindowCommand
+        switch action {
+        case .position(let position): command = .press(position: position)
+        case .previous, .next: command = .cycle(forward: action == .next, throughWindows: settings.preferences.cyclesWindows)
         }
+        send(command, to: current)
     }
 
     private func makeLocal() -> StitchWindow {

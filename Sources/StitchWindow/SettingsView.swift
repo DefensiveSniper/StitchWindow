@@ -23,7 +23,7 @@ final class SettingsView: NSView {
             switch self {
             case .general: return UsageReporter.isAvailable ? 530 : 478
             case .stage: return 370
-            case .shortcuts: return 496
+            case .shortcuts: return 624
             }
         }
     }
@@ -279,25 +279,37 @@ final class SettingsView: NSView {
     }
 
     private func shortcutsPage() -> NSView {
-        let shortcuts = settings.preferences.shortcuts
+        let shortcuts = settings.preferences.shortcutActions
         let reset = PillButton("恢复默认", style: .secondary, palette: palette) { [weak self] in
             self?.settings.resetShortcuts()
             self?.show(.shortcuts)
         }
-        reset.isHidden = shortcuts == .standard
-        recorders = shortcuts.slots.enumerated().map { position, shortcut in
-            ShortcutRecorder(label: "第 \(position + 1) 个应用的快捷键", shortcut: shortcut, palette: palette, save: { [weak self] in
-                let problem = self?.settings.setShortcut($0, at: position)
-                reset.isHidden = self?.settings.preferences.shortcuts == .standard
+        reset.isHidden = settings.usesStandardShortcuts
+        var rows: [(NSView, CGFloat)] = [], cycling: [(NSView, CGFloat)] = []
+        recorders = shortcuts.map { action, shortcut in
+            let title: String
+            switch action {
+            case .position(let position): title = "第 \(position + 1) 个应用"
+            case .previous: title = "切到上一个"
+            case .next: title = "切到下一个"
+            }
+            let recorder = ShortcutRecorder(label: title + "的快捷键", shortcut: shortcut, palette: palette, save: { [weak self] in
+                let problem = self?.settings.setShortcut($0, for: action)
+                reset.isHidden = self?.settings.usesStandardShortcuts == true
                 return problem
             }, onRecording: { [weak self] in self?.settings.setRecordingShortcut($0) })
+            if case .position(let position) = action { rows.append((slotRow(position, recorder), 8)) }
+            else { cycling.append((row(title, recorder), 8)) }
+            return recorder
         }
-        let rows = recorders.enumerated().map { (slotRow($0.offset, $0.element), CGFloat(8)) }
+        let through = ToggleButton(label: "循环时经过应用的每个窗口", palette: palette) { [weak self] in self?.settings.setCyclesWindows($0) }
+        through.state = settings.preferences.cyclesWindows ? .on : .off
+        cycling += [(row("循环时经过应用的每个窗口", through), 14), (divider(), 14)]
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         let footer = NSStackView(views: [spacer, reset])
         footer.widthAnchor.constraint(equalToConstant: Self.pageWidth).isActive = true
-        return pageColumn("快捷键", rows + [(footer, 0)])
+        return pageColumn("快捷键", cycling + rows + [(footer, 0)])
     }
 
     /// 序号、最近使用的窗口在该位置的应用、快捷键。

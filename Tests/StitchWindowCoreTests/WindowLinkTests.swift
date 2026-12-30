@@ -11,7 +11,7 @@ final class WindowLinkTests: XCTestCase {
             .start(entry, waiting: true, origin: CGPoint(x: -10, y: 20), hidden: ["a"], parked: true), .start(WindowEntry(), waiting: false, origin: nil, hidden: [], parked: false),
             .update(theme: .dark, others: [WindowSummary(id: 2, title: "微信、QQ", apps: ["a", "b"])], release: PendingUpdate(release: release, percent: 40)),
             .update(theme: .light, others: [], release: nil),
-            .show, .press(position: 3), .receive(path: "/b.app", hidden: true, opening: false), .handOver(id: "a"), .letGo(id: "a"), .retire
+            .show, .press(position: 3), .cycle(forward: true, throughWindows: false), .receive(path: "/b.app", hidden: true, opening: false), .handOver(id: "a"), .letGo(id: "a"), .retire
         ]
         let data = try messages.map(WindowLink.encode).reduce(Data(), +)
         for size in [1, 7, data.count] {
