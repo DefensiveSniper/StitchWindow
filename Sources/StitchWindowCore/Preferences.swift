@@ -43,18 +43,42 @@ public struct Preferences: Equatable, Sendable {
     /// 所有窗口，至少有一个。一个应用只出现在一个窗口里。
     public var windows = [WindowEntry()]
     public var shortcuts = ShortcutTable.standard
+    public var cycleShortcuts = CycleShortcuts.standard
+    /// 循环切换时依次经过应用的每一扇窗口，否则每个应用只停一次。
+    public var cyclesWindows = false
     public var checksForUpdates = true
     public var sharesUsage = true
     /// 当天的匿名上报。
     public var usagePing: UsagePing?
 
     public init() {}
+
+    /// 全部快捷键，侧栏位置在前。
+    public var shortcutActions: [(action: ShortcutAction, shortcut: Shortcut?)] {
+        shortcuts.slots.enumerated().map { (.position($0.offset), $0.element) }
+            + [(.previous, cycleShortcuts.previous), (.next, cycleShortcuts.next)]
+    }
+
+    public mutating func set(_ shortcut: Shortcut?, for action: ShortcutAction) {
+        switch action {
+        case .position(let position): shortcuts.set(shortcut, at: position)
+        case .previous: cycleShortcuts.previous = shortcut
+        case .next: cycleShortcuts.next = shortcut
+        }
+    }
+
+    /// 已经使用 `shortcut` 的其他操作。
+    public func action(using shortcut: Shortcut, except action: ShortcutAction) -> ShortcutAction? {
+        shortcutActions.first { $0.action != action && $0.shortcut == shortcut }?.action
+    }
 }
 
 extension Preferences: Codable {
     private enum Key: String, CodingKey {
         case theme, shortcuts
         case moreWindows = "more_windows"
+        case cycleShortcuts = "cycle_shortcuts"
+        case cyclesWindows = "cycles_windows"
         case checksForUpdates = "checks_for_updates"
         case sharesUsage = "shares_usage"
         case usagePing = "usage_ping"
@@ -78,6 +102,8 @@ extension Preferences: Codable {
         // 空窗口不用恢复，全都是空的时候留一个显示欢迎页。
         windows = used.isEmpty ? [first] : used
         if let value = try? fields.decode(ShortcutTable.self, forKey: .shortcuts) { shortcuts = value }
+        if let value = try? fields.decode(CycleShortcuts.self, forKey: .cycleShortcuts) { cycleShortcuts = value }
+        if let value = try? fields.decode(Bool.self, forKey: .cyclesWindows) { cyclesWindows = value }
         if let value = try? fields.decode(Bool.self, forKey: .checksForUpdates) { checksForUpdates = value }
         if let value = try? fields.decode(Bool.self, forKey: .sharesUsage) { sharesUsage = value }
         usagePing = try? fields.decode(UsagePing.self, forKey: .usagePing)
@@ -92,6 +118,8 @@ extension Preferences: Codable {
         if !sharesUsage { try fields.encode(false, forKey: .sharesUsage) }
         try fields.encodeIfPresent(usagePing, forKey: .usagePing)
         if shortcuts != .standard { try fields.encode(shortcuts, forKey: .shortcuts) }
+        if cycleShortcuts != .standard { try fields.encode(cycleShortcuts, forKey: .cycleShortcuts) }
+        if cyclesWindows { try fields.encode(true, forKey: .cyclesWindows) }
     }
 }
 

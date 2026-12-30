@@ -25,6 +25,8 @@ public enum WindowCommand: Codable, Equatable, Sendable {
     case show
     /// 按下快捷键。
     case press(position: Int)
+    /// 按下循环切换的快捷键。窗口的进程不读设置，循环方式一并告诉它。
+    case cycle(forward: Bool, throughWindows: Bool)
     /// 接收从另一个窗口移来的应用。`opening` 为否时只加进侧栏，不改变前台。
     case receive(path: String, hidden: Bool, opening: Bool)
     /// 悄悄移出这个应用，准备好以后以 `handedOver` 回应。

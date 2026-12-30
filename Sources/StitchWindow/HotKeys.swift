@@ -9,8 +9,9 @@ import StitchWindowCore
 final class HotKeys {
     private static let signature: OSType = 0x5354_4348 // "STCH"
 
-    private let onPress: (Int) -> Void
-    private var table = ShortcutTable.standard
+    private let onPress: (ShortcutAction) -> Void
+    /// 登记编号就是在这里的序号。
+    private var actions: [(action: ShortcutAction, shortcut: Shortcut?)] = []
     private var registered: [EventHotKeyRef] = []
     /// 临时接收的按键，编号是这个数加上键码。
     private static let captureBase = 1000
@@ -37,8 +38,8 @@ final class HotKeys {
         }
     }
 
-    /// `onPress` 收到从 0 开始的位置。系统的回调一直持有本对象的地址，因此它应与应用同寿命。
-    init(onPress: @escaping (Int) -> Void) {
+    /// 系统的回调一直持有本对象的地址，因此它应与应用同寿命。
+    init(onPress: @escaping (ShortcutAction) -> Void) {
         self.onPress = onPress
         var pressed = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
@@ -48,17 +49,18 @@ final class HotKeys {
                 nil, MemoryLayout<EventHotKeyID>.size, nil, &key
             )
             guard status == noErr, key.signature == HotKeys.signature, let context else { return OSStatus(eventNotHandledErr) }
-            let position = Int(key.id)
+            let number = Int(key.id)
             MainActor.assumeIsolated {
                 let keys = Unmanaged<HotKeys>.fromOpaque(context).takeUnretainedValue()
-                if position >= HotKeys.captureBase { keys.captured[position - HotKeys.captureBase]?() } else { keys.onPress(position) }
+                if number >= HotKeys.captureBase { keys.captured[number - HotKeys.captureBase]?() }
+                else if keys.actions.indices.contains(number) { keys.onPress(keys.actions[number].action) }
             }
             return noErr
         }, 1, &pressed, Unmanaged.passUnretained(self).toOpaque(), nil)
     }
 
-    func apply(_ table: ShortcutTable) {
-        self.table = table
+    func apply(_ actions: [(action: ShortcutAction, shortcut: Shortcut?)]) {
+        self.actions = actions
         resume()
     }
 
@@ -70,24 +72,24 @@ final class HotKeys {
 
     func resume() {
         suspend()
-        for (position, shortcut) in table.slots.enumerated() {
-            if let shortcut { registered += Self.register(shortcut, position: position) ?? [] }
+        for (number, item) in actions.enumerated() {
+            if let shortcut = item.shortcut { registered += Self.register(shortcut, number: number) ?? [] }
         }
     }
 
     /// 系统或其他登记是否已占用这个组合。
     static func isAvailable(_ shortcut: Shortcut) -> Bool {
-        guard !systemShortcuts().contains(shortcut), let trial = register(shortcut, position: 0) else { return false }
+        guard !systemShortcuts().contains(shortcut), let trial = register(shortcut, number: 0) else { return false }
         trial.forEach { UnregisterEventHotKey($0) }
         return true
     }
 
-    private static func register(_ shortcut: Shortcut, position: Int) -> [EventHotKeyRef]? {
+    private static func register(_ shortcut: Shortcut, number: Int) -> [EventHotKeyRef]? {
         var references: [EventHotKeyRef] = []
         for code in shortcut.keyCodes {
             var reference: EventHotKeyRef?
             let status = RegisterEventHotKey(
-                UInt32(code), shortcut.modifiers.carbon, EventHotKeyID(signature: signature, id: UInt32(position)),
+                UInt32(code), shortcut.modifiers.carbon, EventHotKeyID(signature: signature, id: UInt32(number)),
                 GetApplicationEventTarget(), 0, &reference
             )
             guard status == noErr, let reference else {

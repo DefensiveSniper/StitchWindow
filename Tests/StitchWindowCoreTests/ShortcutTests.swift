@@ -29,13 +29,33 @@ final class ShortcutTests: XCTestCase {
         XCTAssertNil(Shortcut(keyCode: 18, modifiers: .command).problem)
     }
 
-    func testFindsDuplicatesInOtherPositions() throws {
-        var table = ShortcutTable.standard
-        let first = try XCTUnwrap(table.slots[0])
-        XCTAssertEqual(table.position(using: first, except: 4), 0)
-        XCTAssertNil(table.position(using: first, except: 0))
-        table.set(nil, at: 0)
-        XCTAssertNil(table.position(using: first, except: 4))
+    func testFindsDuplicatesInOtherActions() throws {
+        var preferences = Preferences()
+        let first = try XCTUnwrap(preferences.shortcuts.slots[0])
+        let next = try XCTUnwrap(preferences.cycleShortcuts.next)
+        XCTAssertTrue(preferences.shortcutActions.allSatisfy { $0.shortcut.map { $0.problem == nil } == true })
+        XCTAssertEqual(Set(preferences.shortcutActions.compactMap(\.shortcut)).count, 12)
+        XCTAssertEqual(preferences.action(using: first, except: .position(4)), .position(0))
+        XCTAssertEqual(preferences.action(using: first, except: .next), .position(0))
+        XCTAssertEqual(preferences.action(using: next, except: .position(0)), .next)
+        XCTAssertNil(preferences.action(using: next, except: .next))
+        preferences.set(nil, for: .position(0))
+        XCTAssertNil(preferences.action(using: first, except: .position(4)))
+    }
+
+    func testCycleShortcutsKeepClearedAndCustomValues() throws {
+        func decode(_ json: String) throws -> Preferences { try JSONDecoder().decode(Preferences.self, from: Data(json.utf8)) }
+        var preferences = Preferences()
+        preferences.set(nil, for: .previous)
+        preferences.set(Shortcut(keyCode: 40, modifiers: .control), for: .next)
+        preferences.cyclesWindows = true
+        XCTAssertEqual(try JSONDecoder().decode(Preferences.self, from: JSONEncoder().encode(preferences)), preferences)
+        // 旧配置没有这些字段，单个字段无效时只有它回到默认值。
+        XCTAssertEqual(try decode("{}").cycleShortcuts, .standard)
+        XCTAssertFalse(try decode("{}").cyclesWindows)
+        let partial = try decode(#"{"cycle_shortcuts":{"previous":3,"next":null},"cycles_windows":"yes"}"#)
+        XCTAssertEqual(partial.cycleShortcuts, CycleShortcuts(previous: CycleShortcuts.standard.previous, next: nil))
+        XCTAssertFalse(partial.cyclesWindows)
     }
 
     func testPreferencesKeepCustomAndClearedShortcuts() throws {

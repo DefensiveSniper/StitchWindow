@@ -44,6 +44,32 @@ final class HostedAppTests: XCTestCase {
         XCTAssertEqual(item.nextWindow, 10)
     }
 
+    func testCycleStopsOncePerAppOrAtEveryWindow() {
+        var apps = [app("a"), app("b"), app("c"), app("d")]
+        apps[2].windows = [3, 1, 2].map { HostedWindow(id: $0, title: "") }
+        apps[2].currentWindow = 2
+        func walk(_ start: CycleStop, _ forward: Bool, _ throughWindows: Bool, _ count: Int) -> [String] {
+            var stop = start
+            return (0..<count).map { _ in
+                // b 没有打开窗口。
+                stop = apps.stop(after: stop, forward: forward, throughWindows: throughWindows) { $0.id != "b" }!
+                return stop.app + (stop.window.map(String.init) ?? "")
+            }
+        }
+        XCTAssertEqual(walk(CycleStop(app: "a"), true, false, 4), ["c", "d", "a", "c"])
+        XCTAssertEqual(walk(CycleStop(app: "a"), false, false, 3), ["d", "c", "a"])
+        XCTAssertEqual(walk(CycleStop(app: "a"), true, true, 6), ["c1", "c2", "c3", "d", "a", "c1"])
+        XCTAssertEqual(walk(CycleStop(app: "a"), false, true, 5), ["d", "c3", "c2", "c1", "a"])
+        // 没有指明窗口时，从应用当前的那一扇接着走。
+        XCTAssertEqual(walk(CycleStop(app: "c"), true, true, 1), ["c3"])
+        // 当前应用的窗口刚关掉，仍从它的位置出发。
+        XCTAssertEqual(walk(CycleStop(app: "b"), true, false, 1), ["c"])
+        XCTAssertEqual(walk(CycleStop(app: "b"), false, false, 1), ["a"])
+        XCTAssertEqual(walk(CycleStop(app: ""), true, false, 1), ["a"])
+        XCTAssertEqual(walk(CycleStop(app: ""), false, false, 1), ["d"])
+        XCTAssertNil(apps.stop(after: CycleStop(app: "a"), forward: true, throughWindows: true) { $0.id == "a" })
+    }
+
     private func app(_ id: String) -> HostedApp {
         HostedApp(entry: HostedAppEntry(bundleID: id, path: "/\(id).app"), name: id)
     }

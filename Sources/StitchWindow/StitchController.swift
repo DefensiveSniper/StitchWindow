@@ -78,6 +78,8 @@ final class StitchController {
         let frame: CGRect
         let resizing: Bool
     }
+    /// 刚切换到的窗口。应用被激活后可能自己提起另一扇，稳定之前以它为准。
+    private var landed: (number: Int, time: TimeInterval)?
     private var lastSelection: (id: String, time: TimeInterval) = ("", 0)
     /// 当前应用窗口的实际位置。
     private var clientFrame: CGRect?
@@ -125,7 +127,9 @@ final class StitchController {
     private var groupExisting = false
     private var stageTask: Task<Void, Never>?
     private var removingID: String?
-    private var deferredActivation: String?
+    private var deferredActivation: CycleStop?
+    /// 最近一次选中的位置。切换还没完成时，循环切换从这里接着走。
+    private var heading: CycleStop?
     private var stageParticipants: Set<pid_t> = []
     var isGrouping: Bool { !stageParticipants.isEmpty }
     private var didInitialScan = false
@@ -386,8 +390,11 @@ final class StitchController {
         if let chosen = chosenWindow, chosen.id == found.bundleID { return found.choosing(chosen.number) ?? found }
         // 当前窗口关闭后，系统可能把浮着的预览当成主窗口，优先回到上一扇用过的。
         if let before, before.pid == found.pid, let old = before.window?.number, found.window?.number != old {
+            // 用户刚把这扇窗口拖进来，以它为准。
+            if case .locating(found.bundleID, _?) = pendingWindow { return found }
             let open = found.windows.filter { !$0.isMinimized }.compactMap(\.number)
-            if !open.contains(old), let last = stackedWindows.last(where: open.contains) { return found.choosing(last) ?? found }
+            // 隐藏时系统可能只列出应用的主窗口，用户离开时的那扇还在就不换。
+            if let last = open.contains(old) ? old : stackedWindows.last(where: open.contains) { return found.choosing(last) ?? found }
         }
         return found
     }
@@ -428,12 +435,24 @@ final class StitchController {
         Task { @MainActor in
             guard let number = await windowID(of: ref),
                   number != snapshots[snapshot.bundleID]?.window?.number, !arriving.contains(number),
+                  !keepsLanding(over: number, of: snapshot.bundleID),
                   event == .created || knownWindows[pid]?.contains(number) != true else { return }
             arriving.insert(number)
             defer { arriving.remove(number) }
             guard let (window, frame) = await prepare(ref, number: number, id: snapshot.bundleID, pid: pid) else { return }
             adopt(window, frame: frame, id: snapshot.bundleID, pid: pid)
         }
+    }
+
+    /// 切换到应用后，它自己提起了另一扇原有的窗口，把用户离开时的那扇放回最前。用户在这期间换的窗口不干预。
+    private func keepsLanding(over number: Int, of id: String) -> Bool {
+        guard let landed, activeID == id, !isSwitching, let snapshot = snapshots[id], let window = snapshot.window,
+              window.number == landed.number, snapshot.windows.contains(where: { $0.number == number }) else { return false }
+        let elapsed = ProcessInfo.processInfo.systemUptime - landed.time
+        let inputs: [CGEventType] = [.keyDown, .leftMouseDown]
+        guard elapsed < 1.5, inputs.allSatisfy({ CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) > elapsed }) else { return false }
+        actionQueue.async { AX.raise(window.ref.element) }
+        return true
     }
 
     /// 刚创建的窗口可能还没有系统编号，稍等再取。
@@ -684,10 +703,33 @@ final class StitchController {
         activate(id, relayed: relayed)
     }
 
+    /// 沿侧栏切换到上一个或下一个应用，或它的下一扇窗口。
+    func cycle(forward: Bool, throughWindows: Bool, relayed: Bool) {
+        var current: CycleStop?
+        if isGrouping || isSwitching {
+            current = heading ?? activeID.map { CycleStop(app: $0) }
+        } else if let active = apps.first(where: { $0.id == activeID }), canShow(active) {
+            let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            // 从别处切来时先回到上次使用的应用。
+            guard front == active.pid || (front == getpid() && mode == .stitched) else { return activate(active.id, relayed: relayed) }
+            current = CycleStop(app: active.id)
+        }
+        guard let next = apps.stop(after: current ?? CycleStop(app: ""), forward: forward, throughWindows: throughWindows, canShow: canShow) else { return }
+        if let window = next.window { activate(next.app, window: window, relayed: relayed) } else { activate(next.app, relayed: relayed) }
+    }
+
     /// 切换到应用的指定窗口。先把它摆到共享位置，再提到最前，和切换应用走同一流程。
-    func activate(_ id: String, window number: Int) {
+    func activate(_ id: String, window number: Int) { activate(id, window: number, relayed: false) }
+
+    private func activate(_ id: String, window number: Int, relayed: Bool) {
         guard !isGrouping, pendingWindow == nil, let index = apps.firstIndex(where: { $0.id == id }),
-              let snapshot = snapshots[id], let next = snapshot.choosing(number) else { return activate(id) }
+              let snapshot = snapshots[id], let next = snapshot.choosing(number) else {
+            activate(id, relayed: relayed)
+            // 合组期间先记下要去的窗口，结束后再换。
+            if isGrouping, deferredActivation?.app == id { deferredActivation = CycleStop(app: id, window: number) }
+            heading = CycleStop(app: id, window: number)
+            return
+        }
         if snapshot.window?.number != number {
             // 换下的窗口留在原处，先记住用户调整过的尺寸。
             rememberCurrentSize()
@@ -697,7 +739,7 @@ final class StitchController {
             if let hidden = hiddenByUs[snapshot.pid] { hiddenByUs[snapshot.pid] = hidden.choosing(number) ?? hidden }
             updateWindows(at: index)
         }
-        activate(id)
+        activate(id, relayed: relayed)
         delegate?.stitchDidChange()
     }
 
@@ -733,17 +775,22 @@ final class StitchController {
 
     func activate(_ id: String) { activate(id, relayed: false) }
 
+    private func resume(_ stop: CycleStop) {
+        if let window = stop.window { activate(stop.app, window: window) } else { activate(stop.app) }
+    }
+
     /// `relayed` 表示请求来自另一个进程，例如菜单栏和快捷键。
     private func activate(_ id: String, relayed: Bool) {
         isRelayed = relayed
         isWaiting = false
+        heading = CycleStop(app: id, window: snapshots[id]?.window?.number)
         delegate?.stitchDidFocus()
         // 重复点击立即检查新窗口，沿用已经发出的开窗请求。
         if pendingWindow?.id == id { return scan() }
         // 自动合组期间只保留最后一次选择，结束后由扫描接续切换。
         if isGrouping {
             guard id != removingID, apps.contains(where: { $0.id == id }) else { return }
-            deferredActivation = id
+            deferredActivation = CycleStop(app: id)
             return
         }
         switchTo(id, allowGrouping: true)
@@ -885,10 +932,14 @@ final class StitchController {
         // 独立分组的激活不能把底板带走，手动合组后由扫描确认同台再接管。
         if stageEnabled, !requested, grouped[front.processIdentifier] == nil { return }
         requestedID = nil
+        heading = nil
+        landed = requested ? window.number.map { ($0, ProcessInfo.processInfo.systemUptime) } : nil
         rememberCurrentSize()
+        // 切换较慢时用户可能又按了一次，从到达时算起，仍不算轮换。
+        if activeID != id { lastSelection = (id, ProcessInfo.processInfo.systemUptime) }
         activeID = id
         hiddenByUs.removeValue(forKey: front.processIdentifier)
-        if !stageEnabled { hide(apps.filter { $0.id != id }.compactMap(\.pid)) }
+        if !stageEnabled { hideOthers(than: id) }
         alignWindow(window, preparedFor: requested ? front : nil)
         delegate?.stitchDidChange()
     }
@@ -928,6 +979,19 @@ final class StitchController {
             // hide() 的返回值不可靠，隐藏成功时也可能是 false，因此先登记，保证退出时能恢复。
             hiddenByUs[pid] = snapshot
             app.hide()
+        }
+    }
+
+    /// 关闭台前调度时，切换后隐藏侧栏里的其他应用。
+    private func hideOthers(than id: String) {
+        let others = apps.filter { $0.id != id }.compactMap(\.pid)
+        guard isRelayed else { return hide(others) }
+        // 请求来自快捷键时，目标直接接管前台。上一个应用可能还没处理完失去焦点，这时隐藏它，系统会另选一个应用到前台。
+        // 它正被目标和底板盖住，晚一点隐藏看不出来。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard let self, !self.stageEnabled, self.activeID == id, !self.isSwitching else { return }
+            let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            self.hide(others.filter { $0 != front })
         }
     }
 
@@ -1022,12 +1086,6 @@ final class StitchController {
             NSApp.activate(ignoringOtherApps: true)
             scan()
             return
-        }
-        // 进程可以先于窗口激活，只有已取得目标窗口的交接才隐藏旧应用。
-        if mode == .stitched, let target = requestedID, snapshots[target]?.pid == pid,
-           let activeID, let previous = snapshots[activeID]?.pid, previous != pid,
-           hiddenByUs[previous] == nil, !stageEnabled {
-            hide([previous])
         }
         // 激活通知可能早于前台属性更新，下一轮主循环按最终的前台进程同步。
         DispatchQueue.main.async { [weak self] in
@@ -1417,8 +1475,9 @@ final class StitchController {
             }
             finishStageOperation()
             guard pendingWindow == nil else { return }
-            if let deferredActivation, deferredActivation != target { activate(deferredActivation) }
-            else if !stageEnabled || snapshots[target].flatMap({ confirmedWindow(for: $0.pid) }) != nil {
+            if let next = deferredActivation, next.app != target || (next.window ?? snapshots[target]?.window?.number) != snapshots[target]?.window?.number {
+                resume(next)
+            } else if !stageEnabled || snapshots[target].flatMap({ confirmedWindow(for: $0.pid) }) != nil {
                 switchTo(target, allowGrouping: false)
             } else if let current = activeID, let snapshot = snapshots[current], confirmedWindow(for: snapshot.pid) != nil {
                 switchTo(current, allowGrouping: false)
@@ -1504,7 +1563,7 @@ final class StitchController {
             finishStageOperation()
             guard !cancelled else { return }
             if let target = deferredActivation {
-                activate(target)
+                resume(target)
             } else {
                 reconcileActive()
             }
@@ -1670,7 +1729,7 @@ final class StitchController {
         requestedID = nil
         pendingWindow = nil
         if isGrouping {
-            deferredActivation = bundleID
+            deferredActivation = CycleStop(app: bundleID)
         } else if AppScanner.runningApps().contains(where: { $0.bundleIdentifier == bundleID }) {
             pendingWindow = .locating(bundleID, dropped: dropped)
             scan()

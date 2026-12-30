@@ -12,8 +12,7 @@ final class AppSettings {
     private let file: PreferencesFile?
     private lazy var hotKeys = HotKeys { [weak self] in self?.onShortcut($0) }
 
-    /// 收到侧栏位置，从 0 开始。
-    var onShortcut: (Int) -> Void = { _ in }
+    var onShortcut: (ShortcutAction) -> Void = { _ in }
     var onChange: () -> Void = {}
     var onNotice: (String) -> Void = { _ in }
 
@@ -40,7 +39,7 @@ final class AppSettings {
 
     /// 开场引导结束、开始管理真实窗口时调用。
     func start() {
-        hotKeys.apply(preferences.shortcuts)
+        hotKeys.apply(preferences.shortcutActions)
         updates.setAutomatic(preferences.checksForUpdates)
         usage.setEnabled(preferences.sharesUsage)
     }
@@ -105,27 +104,40 @@ final class AppSettings {
     /// 面板打开期间由本应用接收这些按键，关闭时必须传空归还。
     func captureKeys(_ keys: [Int: () -> Void]?, for owner: AnyObject) { hotKeys.capture(keys, for: owner) }
 
-    /// 修改侧栏第 `position` 个位置的快捷键，`nil` 表示清除。不能使用时返回原因，并保持原样。
-    func setShortcut(_ shortcut: Shortcut?, at position: Int) -> String? {
+    /// 修改快捷键，`nil` 表示清除。不能使用时返回原因，并保持原样。
+    func setShortcut(_ shortcut: Shortcut?, for action: ShortcutAction) -> String? {
         if let shortcut {
             switch shortcut.problem {
             case .needsModifier: return "需搭配 ⌘ ⌥ 或 ⌃"
             case .commonCommand: return "通用操作，不能占用"
             case nil: break
             }
-            if let other = preferences.shortcuts.position(using: shortcut, except: position) { return "与第 \(other + 1) 个重复" }
+            switch preferences.action(using: shortcut, except: action) {
+            case .position(let other): return "与第 \(other + 1) 个重复"
+            case .previous: return "与「上一个」重复"
+            case .next: return "与「下一个」重复"
+            case nil: break
+            }
             guard HotKeys.isAvailable(shortcut) else { return "系统已占用" }
         }
-        preferences.shortcuts.set(shortcut, at: position)
+        preferences.set(shortcut, for: action)
         save()
-        hotKeys.apply(preferences.shortcuts)
+        hotKeys.apply(preferences.shortcutActions)
         return nil
     }
 
+    var usesStandardShortcuts: Bool { preferences.shortcuts == .standard && preferences.cycleShortcuts == .standard }
+
     func resetShortcuts() {
         preferences.shortcuts = .standard
+        preferences.cycleShortcuts = .standard
         save()
-        hotKeys.apply(preferences.shortcuts)
+        hotKeys.apply(preferences.shortcutActions)
+    }
+
+    func setCyclesWindows(_ enabled: Bool) {
+        preferences.cyclesWindows = enabled
+        save()
     }
 
     /// 录制快捷键期间，已有的快捷键暂时失效。
