@@ -55,6 +55,21 @@ enum StageGrouper {
         windows.contains { $0.id == host.windowNumber && $0.frame.isClose(to: Screens.toAX(host.frame), within: 4) }
     }
 
+    /// 新窗口的底板刚显示时，缩略图列表会暂时清空。等底板到位、目标窗口也能找到，才能判断它是否收在缩略图里。
+    static func present(_ host: NSPanel, with item: Member) async {
+        if !onStage(host, in: windows()) { host.orderFrontRegardless() }
+        for _ in 0..<24 {
+            let list = windows()
+            if onStage(host, in: list) {
+                if Strip()?.buttons.contains(where: { (AX.value($0, "AXWindowsIDs") as? [Int])?.contains(item.id) == true }) == true { return }
+                if let member = list.first(where: { $0.id == item.id }), let frame = AX.frame(item.window),
+                   member.frame.isClose(to: frame, within: 4) { return }
+            }
+            try? await Task.sleep(nanoseconds: 45_000_000)
+            guard !Task.isCancelled, enabled else { return }
+        }
+    }
+
     struct Presentation {
         let client: Int?
         /// 同一位置最靠前的窗口。应用自己换了窗口时与 `client` 不同。
@@ -149,7 +164,7 @@ enum StageGrouper {
         let ids = Set(strip.buttons.flatMap { AX.value($0, "AXWindowsIDs") as? [Int] ?? [] })
         let matches = list.filter { $0.frame == overlay.frame && ids.contains($0.id) }
         guard matches.count == 1, let member = matches.first, member.pid != getpid(),
-              let app = NSRunningApplication(processIdentifier: member.pid),
+              let app = NSRunningApplication(processIdentifier: member.pid), app.bundleIdentifier != Bundle.main.bundleIdentifier,
               app.activationPolicy == .regular, app.bundleURL != nil else { return nil }
         return DragSource(origin: .thumbnail(overlay: receiver), app: app, id: member.id)
     }

@@ -9,11 +9,14 @@ final class HostPanel: NSPanel {
     var onRightMouseDown: (() -> Void)?
     /// 底板当前是否垫在应用窗口下面。欢迎页是独立窗口，不需要排序。
     var isBacking: () -> Bool = { false }
+    /// 用户点了这个窗口。
+    var onUse: (() -> Void)?
     /// 按下和松开侧栏时，把底板排回应用窗口正下方。
     var onPress: (() -> Void)?
     private var isPressing = false
 
     override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown || event.type == .rightMouseDown { onUse?() }
         if event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) {
             NSApp.preventWindowOrdering()
             onRightMouseDown?()
@@ -95,7 +98,7 @@ final class HostPanelController {
         rail.revealAddButton()
         present(from: rail.add) { [rail, controller, panel] onClose in
             AddPanel(
-                host: panel.frame, choices: AddPanel.candidates(excluding: controller.apps.map(\.id)), palette: .current(controller.preferences.theme),
+                host: panel.frame, choices: AddPanel.candidates(excluding: controller.delegate?.stitchHostedIDs ?? []), palette: .current(controller.preferences.theme),
                 rail: AddPanel.Rail(
                     button: { rail.center(of: rail.add) },
                     insert: { rail.insert($0, url: $1) },
@@ -131,10 +134,10 @@ final class HostPanelController {
         let opened = make { [weak self] in
             self?.rail.setHidden(false, cell)
             self?.growth = nil
-            self?.controller.onEscape = nil
+            self?.controller.settings.onEscape = nil
         }
         growth = opened
-        controller.onEscape = { [weak opened] in opened?.close() }
+        controller.settings.onEscape = { [weak opened] in opened?.close() }
         opened.open()
         rail.setHidden(true, cell)
     }

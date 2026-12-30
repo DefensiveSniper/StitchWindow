@@ -339,6 +339,12 @@ protocol RailViewDelegate: AnyObject {
     func railShowApps()
     func railShowSettings()
     func railShowUpdate()
+    /// 右键菜单里与窗口有关的部分。`id` 为空时是侧栏空白处的菜单。
+    func railMenuItems(for id: String?) -> [NSMenuItem]
+}
+
+extension RailViewDelegate {
+    func railMenuItems(for id: String?) -> [NSMenuItem] { [] }
 }
 
 /// 发现新版本后出现在设置按钮上方。圆圈在更新时变成进度。
@@ -457,6 +463,7 @@ protocol RailSource: AnyObject {
 
 extension StitchController: RailSource {
     func add(_ url: URL, opening: Bool) { add(url, dropped: nil, opening: opening, at: nil) }
+    func remove(_ id: String) { remove(id, then: nil) }
 }
 
 /// 左侧应用栏。
@@ -556,7 +563,15 @@ final class RailView: PlateView {
 
     override func mouseDown(with event: NSEvent) {
         super.mouseDown(with: event)
+        if event.modifierFlags.contains(.control) { return rightMouseDown(with: event) }
         superview?.mouseDown(with: event)
+    }
+
+    /// 与应用的菜单一样不挂在底板上。
+    override func rightMouseDown(with event: NSEvent) {
+        let menu = NSMenu()
+        delegate?.railMenuItems(for: nil).forEach(menu.addItem)
+        if menu.numberOfItems > 0 { menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil) }
     }
 
     override func mouseDragged(with event: NSEvent) { superview?.mouseDragged(with: event) }
@@ -886,6 +901,7 @@ final class RailView: PlateView {
         }
         menu.addItem(ActionItem("切换到此应用") { [weak self] in self?.controller.activate(id) })
         menu.addItem(ActionItem("移到首位") { [weak self] in self?.controller.move(id, to: 0) })
+        delegate?.railMenuItems(for: id).forEach(menu.addItem)
         menu.addItem(.separator())
         menu.addItem(ActionItem("从窗口中移除") { [weak self] in self?.controller.remove(id) })
         return menu

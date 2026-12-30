@@ -1,0 +1,72 @@
+import CoreGraphics
+import Foundation
+
+/// 菜单里列出的一个窗口。
+public struct WindowSummary: Codable, Equatable, Sendable {
+    public var id: Int
+    public var title: String
+    public var apps: [String]
+
+    public init(id: Int, title: String, apps: [String]) {
+        self.id = id
+        self.title = title
+        self.apps = apps
+    }
+}
+
+/// 主进程发给窗口的请求。每个窗口是一个进程，台前调度才会把它们分到不同的组。
+public enum WindowCommand: Codable, Equatable, Sendable {
+    /// 开始管理应用。`waiting` 时先不出现，`origin` 是应用窗口左上角的位置。
+    case start(WindowEntry, waiting: Bool, origin: CGPoint?)
+    /// 外观或其他窗口有变化。
+    case update(theme: Theme, others: [WindowSummary])
+    case show
+    /// 按下快捷键。
+    case press(position: Int)
+    case add(path: String)
+    /// 移出这个应用，确认离开分组后以 `handedOver` 回应。
+    case handOver(id: String)
+    /// 应用已经被系统放进另一个窗口的分组，直接放手。
+    case letGo(id: String)
+    case close
+}
+
+/// 窗口告诉主进程的事情。
+public enum WindowReport: Codable, Equatable, Sendable {
+    case changed(WindowEntry)
+    case focused
+    case open
+    case close
+    /// 移到编号为 `to` 的窗口，为空时新建。
+    case move(id: String, to: Int?)
+    /// 想加入的应用在另一个窗口里。`dropped` 表示用户已经把它的窗口拖进来。
+    case claim(id: String, dropped: Bool)
+    case handedOver(id: String, path: String, origin: CGPoint?)
+    case showSettings
+    case notice(String)
+}
+
+/// 在管道里按行传递消息，一行一条。
+public enum WindowLink {
+    public static func encode<T: Encodable>(_ message: T) throws -> Data {
+        // JSON 会转义字符串里的换行，分隔符不会出现在内容中。
+        try JSONEncoder().encode(message) + Data([0x0A])
+    }
+
+    /// 管道可能把一条消息拆开，或把几条合在一起送达。
+    public struct Reader<T: Decodable> {
+        private var pending = Data()
+
+        public init() {}
+
+        public mutating func read(_ data: Data) -> [T] {
+            pending.append(data)
+            var messages: [T] = []
+            while let end = pending.firstIndex(of: 0x0A) {
+                if let message = try? JSONDecoder().decode(T.self, from: pending[pending.startIndex..<end]) { messages.append(message) }
+                pending = Data(pending[(end + 1)...])
+            }
+            return messages
+        }
+    }
+}

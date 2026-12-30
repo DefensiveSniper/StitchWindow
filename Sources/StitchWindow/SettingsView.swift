@@ -33,7 +33,9 @@ final class SettingsView: NSView {
     private static let pageInset: CGFloat = 26
     private static var pageWidth: CGFloat { width - railWidth - margin * 3 - pageInset * 2 }
 
-    private let controller: StitchController
+    private let windows: StitchWindows
+    private var settings: AppSettings { windows.settings }
+    private var stageEnabled: Bool { windows.local.controller.stageEnabled }
     private let onPractice: () -> Void
     private let rail = NSView()
     private let content = NSView()
@@ -50,11 +52,11 @@ final class SettingsView: NSView {
     private weak var usageToggle: ToggleButton?
     private weak var loginMessage: NSTextField?
 
-    init(controller: StitchController, onPractice: @escaping () -> Void) {
-        self.controller = controller
+    init(windows: StitchWindows, onPractice: @escaping () -> Void) {
+        self.windows = windows
         self.onPractice = onPractice
-        palette = .current(controller.preferences.theme)
-        wasStageEnabled = controller.stageEnabled
+        palette = .current(windows.settings.preferences.theme)
+        wasStageEnabled = windows.local.controller.stageEnabled
         super.init(frame: NSRect(x: 0, y: 0, width: Self.width, height: page.height))
         for card in [rail, content] {
             card.wantsLayer = true
@@ -89,27 +91,27 @@ final class SettingsView: NSView {
 
     /// 状态变化后刷新。只有配色或分组状态改变时才重建页面，避免打断正在进行的操作。
     func reload() {
-        let next = Palette.current(controller.preferences.theme)
-        if next.isDark != palette.isDark || controller.stageEnabled != wasStageEnabled {
+        let next = Palette.current(settings.preferences.theme)
+        if next.isDark != palette.isDark || stageEnabled != wasStageEnabled {
             palette = next
-            wasStageEnabled = controller.stageEnabled
+            wasStageEnabled = stageEnabled
             let hadTileFocus = window?.firstResponder is ThemeTile
             rebuild()
-            if hadTileFocus { window?.makeFirstResponder(themeTiles.first { $0.theme == controller.preferences.theme }) }
+            if hadTileFocus { window?.makeFirstResponder(themeTiles.first { $0.theme == settings.preferences.theme }) }
         }
         // 侧栏顺序变化后，每个位置对应的应用也变了。
-        if page == .shortcuts, shownApps != controller.apps.map(\.id), !recorders.contains(where: \.isRecording) {
+        if page == .shortcuts, shownApps != windows.shownApps.map(\.id), !recorders.contains(where: \.isRecording) {
             show(.shortcuts)
         }
-        if page == .general, shownUpdate != controller.updates.state { show(.general) }
+        if page == .general, shownUpdate != settings.updates.state { show(.general) }
         syncControls()
     }
 
     private func syncControls() {
-        for tile in themeTiles { tile.state = tile.theme == controller.preferences.theme ? .on : .off }
-        loginToggle?.state = controller.opensAtLogin ? .on : .off
-        updateToggle?.state = controller.preferences.checksForUpdates ? .on : .off
-        usageToggle?.state = controller.preferences.sharesUsage ? .on : .off
+        for tile in themeTiles { tile.state = tile.theme == settings.preferences.theme ? .on : .off }
+        loginToggle?.state = settings.opensAtLogin ? .on : .off
+        updateToggle?.state = settings.preferences.checksForUpdates ? .on : .off
+        usageToggle?.state = settings.preferences.sharesUsage ? .on : .off
     }
 
     // MARK: - 框架
@@ -164,7 +166,7 @@ final class SettingsView: NSView {
         for button in navigation { button.state = button.page == page ? .on : .off }
         themeTiles = []
         recorders = []
-        shownApps = controller.apps.map(\.id)
+        shownApps = windows.shownApps.map(\.id)
         content.subviews.forEach { $0.removeFromSuperview() }
         let view: NSView
         switch page {
@@ -196,7 +198,7 @@ final class SettingsView: NSView {
 
     private func generalPage() -> NSView {
         themeTiles = Theme.allCases.map { theme in
-            ThemeTile(theme: theme, palette: palette) { [weak self] in self?.controller.setTheme(theme) }
+            ThemeTile(theme: theme, palette: palette) { [weak self] in self?.settings.setTheme(theme) }
         }
         let tiles = NSStackView(views: themeTiles)
         tiles.distribution = .fillEqually
@@ -209,11 +211,11 @@ final class SettingsView: NSView {
         message.isHidden = true
         loginMessage = message
         let automatic = ToggleButton(label: "自动检查更新", palette: palette) { [weak self] in
-            self?.controller.setChecksForUpdates($0)
+            self?.settings.setChecksForUpdates($0)
         }
         updateToggle = automatic
         let usage = ToggleButton(label: "匿名统计使用人数", palette: palette) { [weak self] in
-            self?.controller.setSharesUsage($0)
+            self?.settings.setSharesUsage($0)
         }
         usageToggle = usage
         let practice = PillButton("再练一遍", style: .secondary, palette: palette) { [weak self] in self?.onPractice() }
@@ -237,7 +239,7 @@ final class SettingsView: NSView {
     }
 
     private func updateRow() -> NSView {
-        let updates = controller.updates
+        let updates = settings.updates
         shownUpdate = updates.state
         let title: String
         var action = "检查更新"
@@ -256,7 +258,7 @@ final class SettingsView: NSView {
 
     private func setOpensAtLogin(_ enabled: Bool) {
         do {
-            try controller.setOpensAtLogin(enabled)
+            try settings.setOpensAtLogin(enabled)
             loginMessage?.isHidden = true
         } catch {
             loginMessage?.stringValue = "设置失败：\(error.localizedDescription)"
@@ -266,7 +268,7 @@ final class SettingsView: NSView {
     }
 
     private func stagePage() -> NSView {
-        let status = controller.stageEnabled ? "台前调度已开启，加入的应用会自动合为一组。" : "台前调度已关闭，开启后会自动合组。"
+        let status = stageEnabled ? "台前调度已开启，加入的应用会自动合为一组。" : "台前调度已关闭，开启后会自动合组。"
         let note = label(status + "把缩略图或同组窗口拖到侧栏，图标让出位置后松开即可加入。侧栏图标上下拖动排序，拖到桌面独立使用，拖到左侧缩略图区域移出分组。",
                          size: 13, color: palette.secondaryText, wraps: true)
         note.widthAnchor.constraint(equalToConstant: Self.pageWidth).isActive = true
@@ -277,18 +279,18 @@ final class SettingsView: NSView {
     }
 
     private func shortcutsPage() -> NSView {
-        let shortcuts = controller.preferences.shortcuts
+        let shortcuts = settings.preferences.shortcuts
         let reset = PillButton("恢复默认", style: .secondary, palette: palette) { [weak self] in
-            self?.controller.resetShortcuts()
+            self?.settings.resetShortcuts()
             self?.show(.shortcuts)
         }
         reset.isHidden = shortcuts == .standard
         recorders = shortcuts.slots.enumerated().map { position, shortcut in
             ShortcutRecorder(label: "第 \(position + 1) 个应用的快捷键", shortcut: shortcut, palette: palette, save: { [weak self] in
-                let problem = self?.controller.setShortcut($0, at: position)
-                reset.isHidden = self?.controller.preferences.shortcuts == .standard
+                let problem = self?.settings.setShortcut($0, at: position)
+                reset.isHidden = self?.settings.preferences.shortcuts == .standard
                 return problem
-            }, onRecording: { [weak self] in self?.controller.setRecordingShortcut($0) })
+            }, onRecording: { [weak self] in self?.settings.setRecordingShortcut($0) })
         }
         let rows = recorders.enumerated().map { (slotRow($0.offset, $0.element), CGFloat(8)) }
         let spacer = NSView()
@@ -298,14 +300,15 @@ final class SettingsView: NSView {
         return pageColumn("快捷键", rows + [(footer, 0)])
     }
 
-    /// 序号、该位置现在的应用、快捷键。
+    /// 序号、最近使用的窗口在该位置的应用、快捷键。
     private func slotRow(_ position: Int, _ recorder: NSView) -> NSView {
-        let app = controller.apps.indices.contains(position) ? controller.apps[position] : nil
+        let apps = windows.shownApps
+        let app = apps.indices.contains(position) ? apps[position] : nil
         let number = label("\(position + 1)", size: 12, color: palette.secondaryText)
         number.alignment = .right
         number.widthAnchor.constraint(equalToConstant: 16).isActive = true
         let icon = NSImageView()
-        icon.image = app.map(controller.icon(for:))
+        icon.image = app.map { NSWorkspace.shared.icon(forFile: $0.entry.path) }
         icon.widthAnchor.constraint(equalToConstant: 24).isActive = true
         icon.heightAnchor.constraint(equalToConstant: 24).isActive = true
         let name = label(app?.name ?? "—", size: 13, weight: .medium, color: app == nil ? palette.secondaryText : nil)

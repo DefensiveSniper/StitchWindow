@@ -46,6 +46,8 @@ enum AppScanner {
     static func runningApps() -> [NSRunningApplication] {
         NSWorkspace.shared.runningApplications.filter {
             !$0.isTerminated && $0.activationPolicy == .regular && $0.bundleIdentifier != nil
+                // 每个 StitchWindow 窗口是一个进程，都不能互相加入。
+                && $0.bundleIdentifier != Bundle.main.bundleIdentifier
                 && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier
         }
     }

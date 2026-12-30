@@ -5,7 +5,8 @@ import UniformTypeIdentifiers
 /// 设置窗口，以及选择应用的系统窗口。
 @MainActor
 final class DialogPresenter: NSObject, NSWindowDelegate {
-    private let controller: StitchController
+    private let windows: StitchWindows
+    private var theme: Theme { windows.settings.preferences.theme }
     private var window: NSWindow?
     private var settingsView: SettingsView?
     var isPresenting: Bool { window != nil }
@@ -13,32 +14,32 @@ final class DialogPresenter: NSObject, NSWindowDelegate {
     var onPractice: () -> Void = {}
     private var returnsFocus = true
 
-    init(controller: StitchController) {
-        self.controller = controller
+    init(windows: StitchWindows) {
+        self.windows = windows
     }
 
     /// 用系统的文件选择窗口挑一个应用，适合没有在运行的应用。
-    func chooseApp() {
+    static func chooseApp(for controller: StitchController) {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.application]
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
         NSApp.activate(ignoringOtherApps: true)
-        panel.begin { [controller] response in
+        panel.begin { response in
             if response == .OK, let url = panel.url { controller.add(url) } else { controller.returnFocus() }
         }
     }
 
     func showSettings() {
-        let view = SettingsView(controller: controller, onPractice: onPractice)
+        let view = SettingsView(windows: windows, onPractice: onPractice)
         present(view, title: "设置")
         settingsView = view
         reload()
     }
 
     func reload() {
-        window?.appearance = controller.preferences.theme.appearance
+        window?.appearance = theme.appearance
         if let settingsView {
-            window?.backgroundColor = Palette.current(controller.preferences.theme).backdrop
+            window?.backgroundColor = Palette.current(theme).backdrop
             settingsView.reload()
         }
     }
@@ -60,7 +61,7 @@ final class DialogPresenter: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.title = title
         window.level = .floating
-        window.appearance = controller.preferences.theme.appearance
+        window.appearance = theme.appearance
         window.delegate = self
         window.styleMask.insert(.fullSizeContentView)
         window.titlebarAppearsTransparent = true
@@ -81,6 +82,6 @@ final class DialogPresenter: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         window = nil
         settingsView = nil
-        if returnsFocus { controller.returnFocus() }
+        if returnsFocus { windows.local.controller.returnFocus() }
     }
 }

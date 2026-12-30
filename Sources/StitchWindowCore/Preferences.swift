@@ -5,13 +5,22 @@ public enum Theme: String, Codable, CaseIterable, Sendable {
     case system, light, dark
 }
 
+/// 一个 StitchWindow 窗口里的应用，按侧栏顺序排列，以及它们共用的窗口尺寸（不含侧栏和外框）。
+public struct WindowEntry: Equatable, Sendable {
+    public var hostedApps: [HostedAppEntry]
+    public var sharedWindowSize: CGSize?
+
+    public init(hostedApps: [HostedAppEntry] = [], sharedWindowSize: CGSize? = nil) {
+        self.hostedApps = hostedApps
+        self.sharedWindowSize = sharedWindowSize
+    }
+}
+
 /// 需要在重启后保留的内容。
 public struct Preferences: Equatable, Sendable {
     public var theme = Theme.system
-    /// 已加入的应用，按侧栏顺序排列。
-    public var hostedApps: [HostedAppEntry] = []
-    /// 所有已加入应用共用的窗口尺寸，不含侧栏和外框。
-    public var sharedWindowSize: CGSize?
+    /// 所有窗口，至少有一个。一个应用只出现在一个窗口里。
+    public var windows = [WindowEntry()]
     public var shortcuts = ShortcutTable.standard
     public var checksForUpdates = true
     public var sharesUsage = true
@@ -24,8 +33,7 @@ public struct Preferences: Equatable, Sendable {
 extension Preferences: Codable {
     private enum Key: String, CodingKey {
         case theme, shortcuts
-        case hostedApps = "hosted_apps"
-        case sharedWindowSize = "shared_window_size"
+        case moreWindows = "more_windows"
         case checksForUpdates = "checks_for_updates"
         case sharesUsage = "shares_usage"
         case usagePing = "usage_ping"
@@ -36,10 +44,18 @@ extension Preferences: Codable {
         self.init()
         let fields = try decoder.container(keyedBy: Key.self)
         if let value = try? fields.decode(Theme.self, forKey: .theme) { theme = value }
-        if let value = try? fields.decode([HostedAppEntry].self, forKey: .hostedApps) { hostedApps = value }
-        if let value = try? fields.decode(CGSize.self, forKey: .sharedWindowSize), value.width > 0, value.height > 0 {
-            sharedWindowSize = value
-        }
+        // 第一个窗口沿用只有一个窗口时的键名，旧版本仍能读取。
+        let first = try WindowEntry(from: decoder)
+        let others = (try? fields.decode([WindowEntry].self, forKey: .moreWindows)) ?? []
+        // 隐藏和前台都以整个应用为单位，同一个应用出现在两个窗口里会互相争抢。
+        var known = Set<String>()
+        let used = ([first] + others).map { window in
+            var window = window
+            window.hostedApps.removeAll { !known.insert($0.bundleID).inserted }
+            return window
+        }.filter { !$0.hostedApps.isEmpty }
+        // 空窗口不用恢复，全都是空的时候留一个显示欢迎页。
+        windows = used.isEmpty ? [first] : used
         if let value = try? fields.decode(ShortcutTable.self, forKey: .shortcuts) { shortcuts = value }
         if let value = try? fields.decode(Bool.self, forKey: .checksForUpdates) { checksForUpdates = value }
         if let value = try? fields.decode(Bool.self, forKey: .sharesUsage) { sharesUsage = value }
@@ -49,12 +65,34 @@ extension Preferences: Codable {
     public func encode(to encoder: Encoder) throws {
         var fields = encoder.container(keyedBy: Key.self)
         try fields.encode(theme, forKey: .theme)
-        try fields.encode(hostedApps, forKey: .hostedApps)
-        try fields.encodeIfPresent(sharedWindowSize, forKey: .sharedWindowSize)
+        try (windows.first ?? WindowEntry()).encode(to: encoder)
+        if windows.count > 1 { try fields.encode(Array(windows.dropFirst()), forKey: .moreWindows) }
         if !checksForUpdates { try fields.encode(false, forKey: .checksForUpdates) }
         if !sharesUsage { try fields.encode(false, forKey: .sharesUsage) }
         try fields.encodeIfPresent(usagePing, forKey: .usagePing)
         if shortcuts != .standard { try fields.encode(shortcuts, forKey: .shortcuts) }
+    }
+}
+
+extension WindowEntry: Codable {
+    private enum Key: String, CodingKey {
+        case hostedApps = "hosted_apps"
+        case sharedWindowSize = "shared_window_size"
+    }
+
+    public init(from decoder: Decoder) throws {
+        self.init()
+        let fields = try decoder.container(keyedBy: Key.self)
+        if let value = try? fields.decode([HostedAppEntry].self, forKey: .hostedApps) { hostedApps = value }
+        if let value = try? fields.decode(CGSize.self, forKey: .sharedWindowSize), value.width > 0, value.height > 0 {
+            sharedWindowSize = value
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: Key.self)
+        try fields.encode(hostedApps, forKey: .hostedApps)
+        try fields.encodeIfPresent(sharedWindowSize, forKey: .sharedWindowSize)
     }
 }
 

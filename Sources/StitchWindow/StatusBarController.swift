@@ -4,13 +4,11 @@ import StitchWindowCore
 @MainActor
 final class StatusBarController: NSObject, NSMenuDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    private let controller: StitchController
-    private let showSettings: () -> Void
+    private let windows: StitchWindows
     private var notice: NSPopover?
 
-    init(controller: StitchController, showSettings: @escaping () -> Void) {
-        self.controller = controller
-        self.showSettings = showSettings
+    init(windows: StitchWindows) {
+        self.windows = windows
         super.init()
         statusItem.button?.image = Self.icon
         statusItem.button?.toolTip = "StitchWindow"
@@ -37,21 +35,22 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        menu.addItem(ActionItem("显示 StitchWindow") { [controller] in controller.showMain() })
+        windows.menuItems().forEach(menu.addItem)
         menu.addItem(.separator())
 
+        let settings = windows.settings
         let themes = NSMenu()
         for theme in Theme.allCases {
-            themes.addItem(ActionItem(theme.title, isOn: controller.preferences.theme == theme) { [controller] in
-                controller.setTheme(theme)
+            themes.addItem(ActionItem(theme.title, isOn: settings.preferences.theme == theme) {
+                settings.setTheme(theme)
             })
         }
         let themeItem = NSMenuItem(title: "外观", action: nil, keyEquivalent: "")
         themeItem.submenu = themes
         menu.addItem(themeItem)
-        menu.addItem(ActionItem("设置…") { [showSettings] in showSettings() })
-        if let release = controller.updates.available {
-            menu.addItem(ActionItem("更新到 \(release.version) 并重启") { [controller] in controller.updates.install() })
+        menu.addItem(ActionItem("设置…") { [windows] in windows.showSettings() })
+        if let release = settings.updates.available {
+            menu.addItem(ActionItem("更新到 \(release.version) 并重启") { settings.updates.install() })
         }
         menu.addItem(.separator())
         menu.addItem(ActionItem("退出 StitchWindow") { NSApp.terminate(nil) })
