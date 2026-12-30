@@ -32,6 +32,11 @@ xcuserdata/
 *.swp
 .claude/settings.local.json
 
+# 本地 Agent 工作流
+/.agents/
+/AGENTS.md
+
 # 统计服务
 node_modules/
 .wrangler/
+/promo/
