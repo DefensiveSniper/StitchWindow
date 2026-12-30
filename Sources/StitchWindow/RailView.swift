@@ -509,6 +509,7 @@ protocol RailSource: AnyObject {
     func activate(_ id: String, window: Int)
     func move(_ id: String, to index: Int)
     func remove(_ id: String)
+    func quit(_ id: String)
     func releaseToDesktop(_ id: String, at point: CGPoint)
     func reorderNow()
 }
@@ -983,6 +984,10 @@ final class RailView: PlateView {
         entries += delegate?.railMenuItems(for: id) ?? []
         entries.append(.separator)
         entries.append(.item("从窗口中移除") { [weak self] in self?.controller.remove(id) })
+        // 练习里的应用是 StitchWindow 自己画的，不能退出。
+        if let pid = app.pid, pid != getpid() {
+            entries.append(.item("退出") { [weak self] in self?.controller.quit(id) })
+        }
         popupMenu.open(entries, name: app.name, for: cell, palette: palette)
     }
 }

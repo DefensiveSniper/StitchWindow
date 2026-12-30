@@ -423,6 +423,7 @@ extension PracticeController: RailSource {
     }
 
     func remove(_ id: String) { release(id, at: home) }
+    func quit(_ id: String) {}
 
     func releaseToDesktop(_ id: String, at point: CGPoint) {
         let visible = (NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main)?.visibleFrame ?? .zero

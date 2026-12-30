@@ -137,22 +137,27 @@ final class StitchController {
     private var arrivals: Set<String> = []
     /// 从另一个窗口移来、还没有和这里的底板合过组的应用。系统仍把它们记在原来的分组里。
     private var inherited: Set<String> = []
+    /// 用户从侧栏退出、还没有结束的应用。结束后图标和窗口都留着。
+    private var quitting: Set<String> = []
     /// 系统正在关机或注销，应用依次退出不算用户关闭。
     private var isPoweringOff = false
 
     /// 进程仍在运行时，先定位主窗口。只有发出开窗请求后才进入等待。
     private enum PendingWindow {
         case locating(String, dropped: AXRef?)
-        case opening(String, until: Date, source: pid_t?)
+        /// `source` 是请求时的前台，`catches` 是还能替它接住几次焦点。
+        case opening(String, until: Date, source: pid_t?, catches: Int)
 
         var id: String {
             switch self {
-            case .locating(let id, _), .opening(let id, _, _): return id
+            case .locating(let id, _), .opening(let id, _, _, _): return id
             }
         }
     }
 
     private var pendingWindow: PendingWindow?
+    /// 刚由侧栏启动、还没有合组的应用。
+    private var launchedID: String?
     private var isSwitching: Bool { requestedID != nil || pendingWindow != nil }
     private var scanTimer: Timer?
     private var visibilityTimer: Timer?
@@ -346,7 +351,9 @@ final class StitchController {
         if let requestedID, snapshots[requestedID] == nil { self.requestedID = nil }
         if let activeID, snapshots[activeID] == nil {
             // 后台应用退出时保留用户当前的前台，避免自动切回其他已加入的应用。
-            if NSApp.isActive, !isSwitching {
+            if quitting.contains(activeID), !isSwitching, CACurrentMediaTime() - activeFrontTime < 3 {
+                showNext(after: activeID)
+            } else if NSApp.isActive, !isSwitching {
                 activateFallback()
             } else {
                 self.activeID = nil
@@ -552,7 +559,10 @@ final class StitchController {
 
     private func scheduleWindowScan() {
         // 复用周期扫描，避免多条激活通知分别启动轮询。
-        scanTimer?.fireDate = Date(timeIntervalSinceNow: 0.3)
+        var delay: TimeInterval = 0.3
+        // 新窗口出现后要尽快接上，否则会在缩略图里停留。
+        if case .opening = pendingWindow { delay = 0.1 }
+        scanTimer?.fireDate = Date(timeIntervalSinceNow: delay)
     }
 
     // MARK: - 关闭当前窗口
@@ -607,7 +617,13 @@ final class StitchController {
                 guard let self, self.activeID == id, self.mode == .stitched, !self.isSwitching, !self.isGrouping else { return }
                 // 同一应用还有别的窗口时继续用它，由扫描接管。
                 guard !isElsewhere, other == nil || other?.number == number || other?.isMinimized == true else { return self.scan() }
-                self.showNext(after: id)
+                guard self.quitting.contains(id) else { return self.showNext(after: id) }
+                // 退出时窗口比进程先消失，现在切换会被系统随后选中的应用打断。进程结束后由扫描接着处理。
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                    guard let self, self.activeID == id, !self.isSwitching, !self.isGrouping,
+                          NSRunningApplication(processIdentifier: old.pid)?.isTerminated == false else { return }
+                    self.showNext(after: id)
+                }
             }
         }
         return true
@@ -621,6 +637,23 @@ final class StitchController {
         }
         stopFollowing()
         activeID = nil
+        // 应用已经退出时，系统会换到别的分组。先由底板接回前台，再切换。
+        if quitting.contains(id), !NSApp.isActive, snapshots[id] == nil {
+            NSApp.activate(ignoringOtherApps: true)
+            Task { @MainActor in
+                for _ in 0..<20 where !NSApp.isActive { try? await Task.sleep(nanoseconds: 16_000_000) }
+                guard activeID == nil, !isSwitching, !isGrouping else { return }
+                showFollowing(id)
+                // 底板取得前台的时间不固定，可能晚于切换，这时再交还一次。
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                if NSApp.isActive { returnFocus() }
+            }
+            return
+        }
+        showFollowing(id)
+    }
+
+    private func showFollowing(_ id: String) {
         // 从它的下一个开始找，到底后从头继续，跳过没有打开窗口的。
         let start = (apps.firstIndex { $0.id == id } ?? -1) + 1
         if let next = (apps[start...] + apps[..<start]).first(where: { $0.id != id && canShow($0) }) {
@@ -637,7 +670,8 @@ final class StitchController {
 
     /// 唯一的应用被关掉后，由主进程决定要不要关闭这个窗口。侧栏里还有其他应用时保留分组。
     private func closeIfEmptied(_ id: String) {
-        guard apps.map(\.id) == [id] else { return }
+        // 从侧栏退出的应用还要留着图标，等用户再次启动。
+        guard apps.map(\.id) == [id], !quitting.contains(id) else { return }
         // 稍等片刻，应用可能马上又打开窗口，关机时也会先关掉窗口。
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
             guard let self, !self.isPoweringOff, self.apps.map(\.id) == [id], self.mode != .stitched,
@@ -649,7 +683,7 @@ final class StitchController {
     // MARK: - 切换
 
     private func resumeSwitch(_ pending: PendingWindow) {
-        if case .opening(let id, let deadline, _) = pending, snapshots[id]?.window == nil {
+        if case .opening(let id, let deadline, _, _) = pending, snapshots[id]?.window == nil {
             if Date() < deadline { return scheduleWindowScan() }
             pendingWindow = nil
             delegate?.stitchShowNotice("没有等到窗口，请确认应用已打开一个窗口")
@@ -659,6 +693,7 @@ final class StitchController {
         // 首次扫描为空时也交给切换流程，由它决定复用隐藏窗口还是请求重开。
         pendingWindow = nil
         activate(pending.id, relayed: isRelayed)
+        launchedID = nil
     }
 
     /// 切换到侧栏中第 `position` 个应用（从 0 开始），没有那么多应用时不做任何事。
@@ -831,7 +866,9 @@ final class StitchController {
     private func openWindow(for hosted: HostedApp, snapshot: AppSnapshot?) {
         let deadline = Date(timeIntervalSinceNow: snapshot == nil ? 20 : 6)
         let source = reopenSource(for: snapshot)
-        pendingWindow = .opening(hosted.id, until: deadline, source: source)
+        launchedID = snapshot == nil ? hosted.id : nil
+        // 刚启动的应用可能在启动时和显示窗口时各激活一次。
+        pendingWindow = .opening(hosted.id, until: deadline, source: source, catches: snapshot == nil ? 3 : 1)
         let configuration = NSWorkspace.OpenConfiguration()
         // 提前激活会让台前调度收走整个分组。等扫描到窗口再合组、交接焦点。
         let hidden = snapshot.flatMap { hiddenByUs.removeValue(forKey: $0.pid) }
@@ -841,9 +878,12 @@ final class StitchController {
     }
 
     private func reopenSource(for target: AppSnapshot?) -> pid_t? {
-        guard stageEnabled, mode == .stitched, let target, grouped[target.pid] == nil,
-              let activeID, let pid = snapshots[activeID]?.pid, pid != target.pid,
-              confirmedWindow(for: pid) != nil, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        // 欢迎页上只有底板自己。
+        if stageEnabled, mode == .standalone, target == nil, front == getpid() { return front }
+        guard stageEnabled, mode == .stitched, target.map({ grouped[$0.pid] == nil }) ?? true,
+              let activeID, let pid = snapshots[activeID]?.pid, pid != target?.pid,
+              confirmedWindow(for: pid) != nil, front == pid || front == getpid()
         else { return nil }
         return pid
     }
@@ -1014,11 +1054,12 @@ final class StitchController {
             }
             return
         }
-        if case .opening(let id, let deadline, let source?) = pendingWindow,
-           snapshots[id]?.pid == pid, stageEnabled, mode == .stitched,
-           let front = NSWorkspace.shared.frontmostApplication?.processIdentifier, front == pid || front == source {
-            // 微信可能先激活再开窗。底板只接一次焦点，避免系统在合组前收走原组。
-            pendingWindow = .opening(id, until: deadline, source: nil)
+        if case .opening(let id, let deadline, let source?, let catches) = pendingWindow, catches > 0,
+           snapshots[id].map({ $0.pid == pid }) ?? (NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == id),
+           stageEnabled, mode == .stitched || mode == .standalone,
+           let front = NSWorkspace.shared.frontmostApplication?.processIdentifier, front == pid || front == source || front == getpid() {
+            // 微信可能先激活再开窗，很多应用启动时也会抢前台。由底板接住焦点，避免系统在合组前收走原组。
+            pendingWindow = .opening(id, until: deadline, source: source, catches: catches - 1)
             NSApp.activate(ignoringOtherApps: true)
             scan()
             return
@@ -1354,6 +1395,23 @@ final class StitchController {
         return member
     }
 
+    /// 跳过飞入动画，直接在原位显示目标。隐藏作用于整个应用，它有别的窗口时会打乱它们。
+    private func landing(_ members: [StageGrouper.Member], target: String) -> StageGrouper.Landing? {
+        guard let snapshot = snapshots[target], snapshot.windows.count == 1, let window = snapshot.window, window.isSingleStandardWindow,
+              let member = members.first(where: { $0.id == window.number }) else { return nil }
+        let frame = sharedFrame(for: window)
+        return StageGrouper.Landing(member: member) {
+            if let ref = window.windowWhileHidden(), AX.frame(ref) != frame { AX.setFrame(frame, of: ref) }
+        } shown: { [weak self] in
+            // 微信等应用隐藏后会重新创建辅助功能对象，原来的引用不能再用。
+            guard let self, self.snapshots[target]?.pid == snapshot.pid,
+                  let element = AX.elements(AX.application(snapshot.pid), kAXWindowsAttribute).first(where: { AX.windowID($0) == member.id }) else { return }
+            var fresh = window
+            fresh.ref = AXRef(element: element)
+            self.snapshots[target] = AppSnapshot(bundleID: target, pid: snapshot.pid, window: fresh, windows: [fresh])
+        }
+    }
+
     /// 当前应用，前提是它已经和底板成组。
     private func groupedMember() -> StageGrouper.Member? {
         guard let activeID, let snapshot = snapshots[activeID], let window = snapshot.window?.ref.element,
@@ -1380,6 +1438,7 @@ final class StitchController {
     }
 
     private func joinStage(_ members: [StageGrouper.Member], target: String, host: NSPanel, restoring: Bool) {
+        let isLaunched = launchedID == target
         beginStageOperation()
         if mode == .hidden { setMode(.standalone) }
         if !restoring { stageParticipants.formUnion(grouped.keys) }
@@ -1402,9 +1461,11 @@ final class StitchController {
                 if arrivals.contains(target) {
                     await showArrival(joining[index], id: target, host: host)
                 }
-                joining[index] = await restoreInBackground(joining[index], target: target, host: host)
+                // 刚启动的窗口不会是最小化的，合组时再摆好位置，少隐藏一次。
+                if !isLaunched { joining[index] = await restoreInBackground(joining[index], target: target, host: host) }
             }
-            await StageGrouper.join(joining, host: host, permitted: permitted, own: own, trusted: trusted, restoring: restoring, preserving: other)
+            await StageGrouper.join(joining, host: host, permitted: permitted, own: own, trusted: trusted, restoring: restoring, preserving: other,
+                                    landing: restoring ? nil : landing(joining, target: target))
             let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
             let cancelled = Task.isCancelled || (restoring && !stageParticipants.contains(front ?? 0))
             // 用户中途切走时保留原记录，回来后仍可识别同一对窗口。
@@ -1728,6 +1789,59 @@ final class StitchController {
         }
     }
 
+    /// 退出应用，图标留在侧栏，点一下可以再启动。它正在显示时先换到下一个应用。
+    func quit(_ id: String) {
+        guard !isGrouping, !isSwitching else {
+            delegate?.stitchShowNotice("正在整理窗口，请稍后再退出")
+            return
+        }
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: { !$0.isTerminated }) else { return scan() }
+        let pid = app.processIdentifier
+        quitting.insert(id)
+        Task { @MainActor in
+            // 前台应用直接退出时，系统会换到别的分组，把这个窗口也收走。
+            if activeID == id {
+                if apps.contains(where: { $0.id != id && canShow($0) }) {
+                    guard await switchAway(from: id, pid: pid) else {
+                        quitting.remove(id)
+                        delegate?.stitchShowNotice("没有切换到其他应用，请稍后再退出")
+                        return
+                    }
+                } else {
+                    showNext(after: id)
+                }
+            }
+            let windows = StageGrouper.windowIDs(of: pid)
+            app.terminate()
+            for _ in 0..<100 {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                if app.isTerminated {
+                    arrivals.remove(id)
+                    inherited.remove(id)
+                    scan()
+                    // 等扫描处理完退出，再恢复平时的判断。
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    quitting.remove(id)
+                    return
+                }
+                // 应用在询问是否保存，藏着就看不到了。
+                if !StageGrouper.windowIDs(of: pid).subtracting(windows).isEmpty { return activate(id) }
+            }
+            delegate?.stitchShowNotice("「\(app.localizedName ?? "应用")」还没有退出，可能在等你确认")
+        }
+    }
+
+    /// 换到侧栏里的下一个应用，等 `id` 已经藏好再返回。
+    private func switchAway(from id: String, pid: pid_t) async -> Bool {
+        guard let next = apps.first(where: { $0.id != id && canShow($0) }) else { return false }
+        activate(next.id)
+        // 切换完成时它已经被隐藏，和平时切走一样。
+        for _ in 0..<80 where activeID == id || isSwitching || isGrouping || hiddenByUs[pid] == nil {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        return activeID != id && apps.contains { $0.id == id }
+    }
+
     /// 悄悄移交给另一个窗口：应用保持隐藏，前台不变。它正在显示时先换到下一个应用。
     ///
     /// `then` 收到应用路径，以及它是否仍由本应用隐藏着，接手的一方负责恢复显示。
@@ -1746,13 +1860,8 @@ final class StitchController {
         }
         Task { @MainActor in
             let isFront = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
-            if activeID == id, isFront, let next = apps.first(where: { $0.id != id && canShow($0) }) {
-                activate(next.id)
-                // 切换完成时它已经被隐藏，和平时切走一样。
-                for _ in 0..<80 where activeID == id || isSwitching || isGrouping || hiddenByUs[pid] == nil {
-                    try? await Task.sleep(nanoseconds: 50_000_000)
-                }
-                guard activeID != id, apps.contains(where: { $0.id == id }) else {
+            if activeID == id, isFront, apps.contains(where: { $0.id != id && canShow($0) }) {
+                guard await switchAway(from: id, pid: pid) else {
                     delegate?.stitchShowNotice("没有切换到其他应用，请稍后再移动")
                     return
                 }

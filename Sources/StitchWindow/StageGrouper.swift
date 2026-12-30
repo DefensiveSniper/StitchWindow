@@ -155,6 +155,17 @@ enum StageGrouper {
         }
     }
 
+    /// 应用现有的普通窗口，隐藏着的也包括在内。
+    static func windowIDs(of pid: pid_t) -> Set<Int> {
+        let rows = CGWindowListCopyWindowInfo([.excludeDesktopElements], 0) as? [[String: Any]] ?? []
+        return Set(rows.compactMap { row in
+            guard row[kCGWindowOwnerPID as String] as? pid_t == pid, row[kCGWindowLayer as String] as? Int == 0,
+                  let bounds = row[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds),
+                  frame.width >= 200, frame.height >= 80 else { return nil }
+            return row[kCGWindowNumber as String] as? Int
+        })
+    }
+
     /// 把台前的整组收进缩略图，露出桌面。
     static func showDesktop() -> Bool {
         guard let manager = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.WindowManager").first else { return false }
@@ -256,7 +267,7 @@ enum StageGrouper {
 
     /// 缩略图只露出组内靠前的窗口。动画期间重新选择可操作的成员，按整组进度计时。
     static func join(_ members: [Member], host: NSPanel, permitted: Set<Int>, own: Set<Int>, trusted: Set<Int> = [], restoring: Bool,
-                     preserving other: Member?) async {
+                     preserving other: Member?, landing: Landing? = nil) async {
         for item in members where !restoring {
             guard !Task.isCancelled, enabled else { return }
             guard !item.app.isTerminated, AX.windowID(item.window) == item.id else { continue }
@@ -293,6 +304,7 @@ enum StageGrouper {
                    await joinNext(pending.map { ($0.id, $0.app.processIdentifier) },
                                   in: list, previous: previous, permitted: restoring ? own : permitted, trusted: trusted) {
                     cooldown = 10
+                    if let landing { await land(landing) }
                 }
             } else {
                 stable = 0
@@ -313,6 +325,27 @@ enum StageGrouper {
             cooldown = max(0, cooldown - 1)
             try? await Task.sleep(nanoseconds: locating && cooldown == 0 ? 16_000_000 : 65_000_000)
         }
+    }
+
+    /// 合组时直接在原位显示的窗口。`hidden` 在它藏起来以后摆好位置，`shown` 在重新显示后更新引用。
+    struct Landing {
+        let member: Member
+        let hidden: () -> Void
+        let shown: () -> Void
+    }
+
+    /// 系统接受点按后窗口已经归组，但还要从缩略图飞到台前。先藏起来，再直接在原位显示。
+    private static func land(_ landing: Landing) async {
+        let item = landing.member
+        for _ in 0..<20 where !item.app.isActive { try? await Task.sleep(nanoseconds: 8_000_000) }
+        guard item.app.isActive, !Task.isCancelled else { return }
+        item.app.hide()
+        for _ in 0..<20 where !item.app.isHidden { try? await Task.sleep(nanoseconds: 8_000_000) }
+        if item.app.isHidden { landing.hidden() }
+        // 中途取消时也要恢复显示。
+        item.app.unhide()
+        _ = await activate(item.app, window: item.window) { true }
+        landing.shown()
     }
 
     /// 只点击位置稳定且成员均已获准的缩略图，一次点击后等待系统重新排列。
