@@ -17,14 +17,16 @@ public struct WindowSummary: Codable, Equatable, Sendable {
 /// 主进程发给窗口的请求。每个窗口是一个进程，台前调度才会把它们分到不同的组。
 public enum WindowCommand: Codable, Equatable, Sendable {
     /// 开始管理应用。`waiting` 时先不出现，`origin` 是应用窗口左上角的位置。
-    case start(WindowEntry, waiting: Bool, origin: CGPoint?)
+    /// `hidden` 是移过来时仍隐藏着的应用，第一次用到时再显示。
+    case start(WindowEntry, waiting: Bool, origin: CGPoint?, hidden: [String])
     /// 外观或其他窗口有变化。
     case update(theme: Theme, others: [WindowSummary])
     case show
     /// 按下快捷键。
     case press(position: Int)
-    case add(path: String)
-    /// 移出这个应用，确认离开分组后以 `handedOver` 回应。
+    /// 接收从另一个窗口移来的应用。`opening` 为否时只加进侧栏，不改变前台。
+    case receive(path: String, hidden: Bool, opening: Bool)
+    /// 悄悄移出这个应用，准备好以后以 `handedOver` 回应。
     case handOver(id: String)
     /// 应用已经被系统放进另一个窗口的分组，直接放手。
     case letGo(id: String)
@@ -41,7 +43,10 @@ public enum WindowReport: Codable, Equatable, Sendable {
     case move(id: String, to: Int?)
     /// 想加入的应用在另一个窗口里。`dropped` 表示用户已经把它的窗口拖进来。
     case claim(id: String, dropped: Bool)
-    case handedOver(id: String, path: String, origin: CGPoint?)
+    /// `hidden` 表示应用由原窗口隐藏着，接手的一方负责恢复显示。
+    case handedOver(id: String, path: String, origin: CGPoint?, hidden: Bool)
+    /// 用户关掉了窗口里唯一的应用。
+    case emptied
     case showSettings
     case notice(String)
 }

@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import StitchWindowCore
 
 /// 底板窗口：左侧是侧栏，其余部分被应用窗口盖住。
@@ -134,10 +135,10 @@ final class HostPanelController {
         let opened = make { [weak self] in
             self?.rail.setHidden(false, cell)
             self?.growth = nil
-            self?.controller.settings.onEscape = nil
+            if let self { self.controller.settings.captureKeys(nil, for: self) }
         }
         growth = opened
-        controller.settings.onEscape = { [weak opened] in opened?.close() }
+        controller.settings.captureKeys([kVK_Escape: { [weak opened] in opened?.close() }], for: self)
         opened.open()
         rail.setHidden(true, cell)
     }
@@ -157,6 +158,7 @@ final class HostPanelController {
                 growth?.hostChanged(to: nil)
                 rail.nameTag.hostChanged(to: nil)
                 rail.windowList.close()
+                rail.popupMenu.close()
             }
             serverOrigin = frame.origin
             return
@@ -167,7 +169,10 @@ final class HostPanelController {
             serverOrigin = nil
             growth?.hostChanged(to: panel.isVisible ? panel.frame : nil)
             rail.nameTag.hostChanged(to: panel.isVisible ? panel.frame : nil)
-            if !panel.isVisible || panel.frame != previous { rail.windowList.close() }
+            if !panel.isVisible || panel.frame != previous {
+                rail.windowList.close()
+                rail.popupMenu.close()
+            }
             updateOpening()
         }
         switch mode {

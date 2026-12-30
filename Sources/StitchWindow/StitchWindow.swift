@@ -25,23 +25,30 @@ final class StitchWindow {
     /// 执行主进程的请求。`relayed` 表示用户操作的是另一个进程的界面。
     func perform(_ command: WindowCommand, relayed: Bool) {
         switch command {
-        case .start(_, let waiting, let origin):
+        case .start(_, let waiting, let origin, let hidden):
             if let origin { controller.place(at: origin) }
             reload()
-            controller.start(waiting: waiting, relayed: relayed)
+            controller.start(waiting: waiting, relayed: relayed, hidden: hidden)
         case .update(let theme, let others):
             settings.follow(theme: theme)
             self.others = others
             reload()
         case .show: controller.showMain(relayed: relayed)
         case .press(let position): controller.press(position: position, relayed: relayed)
-        case .add(let path): controller.add(URL(fileURLWithPath: path), relayed: relayed)
+        case .receive(let path, let hidden, let opening):
+            controller.receive(URL(fileURLWithPath: path), hidden: hidden, opening: opening, relayed: relayed)
         case .handOver(let id):
             let origin = controller.clientOrigin
-            controller.handOver(id) { [report] in report(.handedOver(id: id, path: $0.path, origin: origin)) }
+            controller.handOver(id) { [report] in report(.handedOver(id: id, path: $0.path, origin: origin, hidden: $1)) }
         case .letGo(let id): controller.letGo(id)
-        case .close: controller.clear()
+        case .close: clear()
         }
+    }
+
+    /// 最后一个应用正在移出分组时，等它完成再清空。
+    private func clear() {
+        guard controller.isGrouping else { return controller.clear() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.clear() }
     }
 
     func reload() {
@@ -50,18 +57,22 @@ final class StitchWindow {
     }
 
     /// 只有一个应用时移到新窗口没有变化。
-    private func moveItems(for id: String) -> [NSMenuItem] {
-        var items: [NSMenuItem] = others.filter { !$0.apps.isEmpty }.map { other in
-            ActionItem("移到「\(other.title)」") { [report] in report(.move(id: id, to: other.id)) }
+    private func moveItems(for id: String) -> [RailMenu.Entry] {
+        var items: [RailMenu.Entry] = others.filter { !$0.apps.isEmpty }.map { other in
+            .item("移到「\(other.title)」") { [report] in report(.move(id: id, to: other.id)) }
         }
-        if controller.apps.count > 1 { items.append(ActionItem("移到新窗口") { [report] in report(.move(id: id, to: nil)) }) }
+        if controller.apps.count > 1 { items.append(.item("移到新窗口") { [report] in report(.move(id: id, to: nil)) }) }
         return items
     }
 
-    func windowItems() -> [NSMenuItem] {
-        var items: [NSMenuItem] = [ActionItem("新建窗口") { [report] in report(.open) }]
-        if !others.isEmpty { items.append(ActionItem("关闭这个窗口") { [report] in report(.close) }) }
-        return items
+    /// 侧栏空白处和 Dock 图标的菜单共用。
+    private var windowActions: [(title: String, report: WindowReport)] {
+        [("新建窗口", .open)] + (others.isEmpty ? [] : [("关闭这个窗口", .close)])
+    }
+
+    /// Dock 菜单由系统绘制。
+    func dockItems() -> [NSMenuItem] {
+        windowActions.map { action in ActionItem(action.title) { [report] in report(action.report) } }
     }
 }
 
@@ -73,6 +84,7 @@ extension StitchWindow: StitchControllerDelegate {
 
     func stitchSave() { report(.changed(controller.entry)) }
     func stitchDidFocus() { report(.focused) }
+    func stitchDidEmpty() { report(.emptied) }
     var stitchHostedIDs: [String] { controller.apps.map(\.id) + others.flatMap(\.apps) }
 
     func stitchTakeOver(_ id: String, dropped: Bool) -> Bool {
@@ -97,7 +109,10 @@ extension StitchWindow: RailViewDelegate {
     func railShowApps() { host.showAddPanel { [controller] in DialogPresenter.chooseApp(for: controller) } }
     func railShowSettings() { report(.showSettings) }
     func railShowUpdate() { host.showUpdate() }
-    func railMenuItems(for id: String?) -> [NSMenuItem] { id.map(moveItems) ?? windowItems() }
+    func railMenuItems(for id: String?) -> [RailMenu.Entry] {
+        id.map(moveItems) ?? windowActions.map { action in .item(action.title) { [report] in report(action.report) } }
+    }
+    func railCaptureKeys(_ keys: [Int: () -> Void]?) { settings.captureKeys(keys, for: host.rail.popupMenu) }
 }
 
 /// 有多个窗口时，Dock 图标里放上这个窗口的前几个应用，一眼就能区分。

@@ -36,6 +36,11 @@ enum StageGrouper {
                 return ids.contains(id) && ids.allSatisfy(permitted.contains)
             }
         }
+
+        /// 包含这个窗口的缩略图里的全部窗口，从前到后。
+        func pile(of id: Int) -> [Int] {
+            buttons.lazy.compactMap { AX.value($0, "AXWindowsIDs") as? [Int] }.first { $0.contains(id) } ?? []
+        }
     }
 
     private static func windows() -> [Window] {
@@ -55,18 +60,42 @@ enum StageGrouper {
         windows.contains { $0.id == host.windowNumber && $0.frame.isClose(to: Screens.toAX(host.frame), within: 4) }
     }
 
+    static func isOnStage(_ host: NSPanel) -> Bool { host.isVisible && onStage(host, in: windows()) }
+
+    /// 激活底板所在分组里的应用，等整组来到台前。
+    static func bringForward(_ host: NSPanel, with item: Member) async {
+        guard await activate(item.app, window: item.window, current: { true }) else { return }
+        for _ in 0..<30 where !isOnStage(host) {
+            guard !Task.isCancelled, enabled else { return }
+            try? await Task.sleep(nanoseconds: 45_000_000)
+        }
+    }
+
     /// 新窗口的底板刚显示时，缩略图列表会暂时清空。等底板到位、目标窗口也能找到，才能判断它是否收在缩略图里。
     static func present(_ host: NSPanel, with item: Member) async {
         if !onStage(host, in: windows()) { host.orderFrontRegardless() }
         for _ in 0..<24 {
             let list = windows()
             if onStage(host, in: list) {
+                // 隐藏着的应用不会出现在缩略图里，等列表恢复就行。
+                if item.app.isHidden, Strip()?.buttons.isEmpty == false { return }
                 if Strip()?.buttons.contains(where: { (AX.value($0, "AXWindowsIDs") as? [Int])?.contains(item.id) == true }) == true { return }
                 if let member = list.first(where: { $0.id == item.id }), let frame = AX.frame(item.window),
                    member.frame.isClose(to: frame, within: 4) { return }
             }
             try? await Task.sleep(nanoseconds: 45_000_000)
             guard !Task.isCancelled, enabled else { return }
+        }
+    }
+
+    /// 移来的窗口排在原来那组缩略图的后面时，点按会拉走前面的应用。先把它收成单独的缩略图。
+    static func separate(_ item: Member) async {
+        guard let first = Strip()?.pile(of: item.id).first, first != item.id else { return }
+        AX.setBool(true, kAXMinimizedAttribute, of: item.window)
+        for _ in 0..<24 {
+            try? await Task.sleep(nanoseconds: 45_000_000)
+            guard !Task.isCancelled, enabled else { return }
+            if Strip()?.button(for: item.id, within: [item.id]) != nil { return }
         }
     }
 
@@ -226,7 +255,7 @@ enum StageGrouper {
     }
 
     /// 缩略图只露出组内靠前的窗口。动画期间重新选择可操作的成员，按整组进度计时。
-    static func join(_ members: [Member], host: NSPanel, permitted: Set<Int>, own: Set<Int>, restoring: Bool,
+    static func join(_ members: [Member], host: NSPanel, permitted: Set<Int>, own: Set<Int>, trusted: Set<Int> = [], restoring: Bool,
                      preserving other: Member?) async {
         for item in members where !restoring {
             guard !Task.isCancelled, enabled else { return }
@@ -262,7 +291,7 @@ enum StageGrouper {
                 if stable == 3 { return }
                 if !pending.isEmpty, cooldown == 0, !restoring || NSApp.isActive,
                    await joinNext(pending.map { ($0.id, $0.app.processIdentifier) },
-                                  in: list, previous: previous, permitted: restoring ? own : permitted) {
+                                  in: list, previous: previous, permitted: restoring ? own : permitted, trusted: trusted) {
                     cooldown = 10
                 }
             } else {
@@ -288,10 +317,17 @@ enum StageGrouper {
 
     /// 只点击位置稳定且成员均已获准的缩略图，一次点击后等待系统重新排列。
     private static func joinNext(_ pending: [(id: Int, pid: pid_t)], in list: [Window],
-                                 previous: [Window], permitted: Set<Int>,
+                                 previous: [Window], permitted: Set<Int>, trusted: Set<Int> = [],
                                  preserving other: Member? = nil) async -> Bool {
         guard let strip = Strip() else { return false }
         for item in pending {
+            // 从另一个 StitchWindow 窗口移来的应用还和原来的成员在一起。点按会拉走最前面的窗口，轮到它时才能点。
+            var permitted = permitted
+            if trusted.contains(item.id) {
+                let pile = strip.pile(of: item.id)
+                guard pile.first == item.id || pile.allSatisfy(permitted.contains) else { continue }
+                permitted.formUnion(pile)
+            }
             guard let member = list.first(where: { $0.id == item.id && $0.pid == item.pid }),
                   previous.contains(where: { $0.id == item.id && $0.frame == member.frame }),
                   let pile = strip.button(for: item.id, within: permitted),

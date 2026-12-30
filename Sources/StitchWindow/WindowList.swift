@@ -8,8 +8,7 @@ final class WindowList {
     private static let header: CGFloat = 26
     private static let padding: CGFloat = 6
     private static let maxWidth: CGFloat = 300
-    /// 面板边缘留给投影和缝线。
-    private static let inset: CGFloat = 16
+    private static let inset = PopupCard.inset
     /// 从图标移到列表要经过一段空隙，稍等再收起。
     private static let grace: TimeInterval = 0.22
 
@@ -110,7 +109,16 @@ private final class WindowListView: NSView {
     override func mouseEntered(with event: NSEvent) { onHover?(true) }
     override func mouseExited(with event: NSEvent) { onHover?(false) }
 
-    override func draw(_ dirtyRect: NSRect) {
+    override func draw(_ dirtyRect: NSRect) { PopupCard.draw(in: bounds, name: name, seamY: seamY, palette: palette) }
+}
+
+/// 从侧栏图标旁弹出的卡片：窗口列表和右键菜单共用。
+@MainActor
+enum PopupCard {
+    /// 面板边缘留给投影和缝线。
+    static let inset: CGFloat = 16
+
+    static func draw(in bounds: NSRect, name: String?, seamY: CGFloat?, palette: Palette) {
         let card = bounds.insetBy(dx: inset, dy: inset)
         let shape = NSBezierPath(roundedRect: card, xRadius: 10, yRadius: 10)
         NSGraphicsContext.saveGraphicsState()
@@ -125,17 +133,20 @@ private final class WindowListView: NSView {
         palette.separator.setStroke()
         shape.stroke()
 
-        // 与名称标签一致的缝线，从图标一侧缝到列表上。
-        let thread = NSBezierPath()
-        thread.lineWidth = 2.4
-        thread.lineCapStyle = .round
-        for offset: CGFloat in [6.5, -2, -10.5] {
-            thread.move(to: NSPoint(x: card.minX - 8, y: seamY + offset))
-            thread.line(to: NSPoint(x: card.minX + 7, y: seamY + offset + 4))
+        // 与名称标签一致的缝线，从图标一侧缝到卡片上。
+        if let seamY {
+            let thread = NSBezierPath()
+            thread.lineWidth = 2.4
+            thread.lineCapStyle = .round
+            for offset: CGFloat in [6.5, -2, -10.5] {
+                thread.move(to: NSPoint(x: card.minX - 8, y: seamY + offset))
+                thread.line(to: NSPoint(x: card.minX + 7, y: seamY + offset + 4))
+            }
+            palette.seam.setStroke()
+            thread.stroke()
         }
-        palette.seam.setStroke()
-        thread.stroke()
 
+        guard let name else { return }
         let label = NSAttributedString(string: name, attributes: [
             .font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: palette.secondaryText
         ])
@@ -143,12 +154,15 @@ private final class WindowListView: NSView {
     }
 }
 
-private final class WindowRow: NSView {
+/// 卡片里的一行。
+final class WindowRow: NSView {
     private let title: String
     private let isCurrent: Bool
     private let palette: Palette
     private let onPick: () -> Void
-    private var isHovering = false { didSet { needsDisplay = true } }
+    /// 菜单里由菜单决定哪一行亮起，键盘和指针共用。
+    var onHover: ((Bool) -> Void)?
+    var isHighlighted = false { didSet { if isHighlighted != oldValue { needsDisplay = true } } }
     private var area: NSTrackingArea?
 
     init(title: String, isCurrent: Bool, palette: Palette, onPick: @escaping () -> Void) {
@@ -181,8 +195,13 @@ private final class WindowRow: NSView {
         area = next
     }
 
-    override func mouseEntered(with event: NSEvent) { isHovering = true }
-    override func mouseExited(with event: NSEvent) { isHovering = false }
+    override func mouseEntered(with event: NSEvent) { hover(true) }
+    override func mouseExited(with event: NSEvent) { hover(false) }
+    private func hover(_ isInside: Bool) {
+        if let onHover { onHover(isInside) } else { isHighlighted = isInside }
+    }
+
+    func pick() { onPick() }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func shouldDelayWindowOrdering(for event: NSEvent) -> Bool { true }
     override func mouseDown(with event: NSEvent) { NSApp.preventWindowOrdering() }
@@ -199,7 +218,7 @@ private final class WindowRow: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if isHovering {
+        if isHighlighted {
             palette.popupHover.setFill()
             NSBezierPath(roundedRect: bounds.insetBy(dx: 0, dy: 1), xRadius: 7, yRadius: 7).fill()
         }

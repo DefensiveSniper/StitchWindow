@@ -24,7 +24,7 @@ final class WindowDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func receive(_ command: WindowCommand) {
-        if case .start(let entry, _, _) = command, window == nil {
+        if case .start(let entry, _, _, _) = command, window == nil {
             window = StitchWindow(settings: AppSettings(theme: .system), entry: entry) { [weak self] in self?.report($0) }
         }
         window?.perform(command, relayed: true)
@@ -46,7 +46,7 @@ final class WindowDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         let menu = NSMenu()
-        window?.windowItems().forEach(menu.addItem)
+        window?.dockItems().forEach(menu.addItem)
         return menu
     }
 

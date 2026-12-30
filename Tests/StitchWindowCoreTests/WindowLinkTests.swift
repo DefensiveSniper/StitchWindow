@@ -7,9 +7,9 @@ final class WindowLinkTests: XCTestCase {
     func testMessagesSurviveSplittingAndMerging() throws {
         let entry = WindowEntry(hostedApps: [HostedAppEntry(bundleID: "a", path: "/换行\n和\"引号\".app")], sharedWindowSize: CGSize(width: 900, height: 700))
         let messages: [WindowCommand] = [
-            .start(entry, waiting: true, origin: CGPoint(x: -10, y: 20)), .start(WindowEntry(), waiting: false, origin: nil),
+            .start(entry, waiting: true, origin: CGPoint(x: -10, y: 20), hidden: ["a"]), .start(WindowEntry(), waiting: false, origin: nil, hidden: []),
             .update(theme: .dark, others: [WindowSummary(id: 2, title: "微信、QQ", apps: ["a", "b"])]),
-            .show, .press(position: 3), .add(path: "/b.app"), .handOver(id: "a"), .letGo(id: "a"), .close
+            .show, .press(position: 3), .receive(path: "/b.app", hidden: true, opening: false), .handOver(id: "a"), .letGo(id: "a"), .close
         ]
         let data = try messages.map(WindowLink.encode).reduce(Data(), +)
         for size in [1, 7, data.count] {

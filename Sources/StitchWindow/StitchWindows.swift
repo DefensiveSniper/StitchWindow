@@ -30,8 +30,14 @@ final class StitchWindows {
     private var seats: [Seat]
     /// 最近使用的窗口，快捷键对它起作用。
     private var current: Seat
-    /// 正在等待原窗口交出的应用，以及要去的窗口。目标为空时新建窗口。
-    private var moving: [String: Int?] = [:]
+    /// 正在等待原窗口交出的应用。
+    private var moving: [String: Move] = [:]
+    private struct Move {
+        /// 要去的窗口，为空时新建。
+        let target: Int?
+        /// 用户在目标窗口里主动添加，移过去后要切换到它。
+        let opening: Bool
+    }
     private var nextID: Int
     var onChange: () -> Void = {}
     var showSettings: () -> Void = {}
@@ -57,7 +63,7 @@ final class StitchWindows {
     func start() {
         refresh()
         // 只有第一个窗口在启动时取得前台，其他窗口等用户切到其中的应用时再出现，避免启动时来回跳动。
-        local.perform(.start(seats[0].entry, waiting: false, origin: nil), relayed: false)
+        local.perform(.start(seats[0].entry, waiting: false, origin: nil, hidden: []), relayed: false)
         for seat in seats.dropFirst() { launch(seat, waiting: true) }
     }
 
@@ -82,7 +88,7 @@ final class StitchWindows {
 
     // MARK: - 与窗口往来
 
-    private func launch(_ seat: Seat, waiting: Bool, origin: CGPoint? = nil) {
+    private func launch(_ seat: Seat, waiting: Bool, origin: CGPoint? = nil, hidden: [String] = []) {
         guard seat.id != 0, seat.process == nil else { return }
         do {
             seat.process = try WindowProcess(
@@ -95,7 +101,7 @@ final class StitchWindows {
         } catch {
             return settings.onNotice("无法打开窗口：\(error.localizedDescription)")
         }
-        seat.process?.send(.start(seat.entry, waiting: waiting, origin: origin))
+        seat.process?.send(.start(seat.entry, waiting: waiting, origin: origin, hidden: hidden))
         refresh()
     }
 
@@ -109,9 +115,18 @@ final class StitchWindows {
         switch report {
         case .changed(let entry):
             guard seats.contains(where: { $0 === seat }), seat.entry != entry else { return }
+            let isEmptied = entry.hostedApps.isEmpty && !seat.entry.hostedApps.isEmpty
             seat.entry = entry
             save()
             refresh()
+            // 刚用「新建窗口」建的空窗口不会走到这里，留着等加入应用。
+            if isEmptied {
+                // 窗口可能还在处理移出，等它完成再关闭。
+                DispatchQueue.main.async { [weak self] in
+                    if seat.entry.hostedApps.isEmpty { self?.closeEmptied(seat) }
+                }
+            }
+        case .emptied: closeEmptied(seat)
         case .focused:
             guard current !== seat, seats.contains(where: { $0 === seat }) else { return }
             current = seat
@@ -123,14 +138,12 @@ final class StitchWindows {
         case .claim(let id, let dropped):
             guard let owner = seats.first(where: { $0 !== seat && $0.ids.contains(id) }) else { return }
             if dropped { return release(id, from: owner) }
-            // 台前调度只能移出当前显示的分组里的应用，而用户现在看着的是另一个窗口。
-            if StageGrouper.enabled, owner.id == 0 || owner.process != nil {
-                return settings.onNotice("它在「\(owner.title)」里，切到那个窗口后右键图标可以移过来")
-            }
-            move(id, from: owner, to: seat.id)
-        case .handedOver(let id, let path, let origin):
-            guard let target = moving.removeValue(forKey: id) else { return }
-            receive(HostedAppEntry(bundleID: id, path: path), in: target, from: seat, origin: origin)
+            move(id, from: owner, to: seat.id, opening: true)
+        case .handedOver(let id, let path, let origin, let hidden):
+            guard let move = moving.removeValue(forKey: id) else { return }
+            // 唯一的应用移走后原窗口随即关闭，这时才需要切到目标窗口。
+            receive(HostedAppEntry(bundleID: id, path: path), for: move, from: seat, origin: origin, hidden: hidden,
+                    opening: move.opening || (seat.ids == [id] && !hidden))
         case .showSettings: showSettings()
         case .notice(let text): settings.onNotice(text)
         }
@@ -149,14 +162,21 @@ final class StitchWindows {
         append(WindowEntry(), origin: nil)
     }
 
-    private func append(_ entry: WindowEntry, origin: CGPoint?) {
+    /// `waiting` 时窗口先不出现，等用户点它的 Dock 图标或其中的应用。
+    private func append(_ entry: WindowEntry, origin: CGPoint?, waiting: Bool = false, hidden: [String] = []) {
         let seat = Seat(id: nextID, entry: entry)
         nextID += 1
         seats.append(seat)
-        current = seat
+        if !waiting { current = seat }
         save()
-        launch(seat, waiting: false, origin: origin)
+        launch(seat, waiting: waiting, origin: origin, hidden: hidden)
         onChange()
+    }
+
+    /// 还有别的窗口在用时，空了的窗口自动关闭。只剩它一个时留下来显示欢迎页。
+    private func closeEmptied(_ seat: Seat) {
+        guard seats.contains(where: { $0 === seat }), seats.contains(where: { $0 !== seat && ($0.id != 0 || !$0.entry.hostedApps.isEmpty) }) else { return }
+        close(seat)
     }
 
     /// 关闭窗口只解除托管，里面的应用继续运行。
@@ -177,13 +197,15 @@ final class StitchWindows {
 
     // MARK: - 在窗口之间移动应用
 
-    private func move(_ id: String, from owner: Seat, to target: Int?) {
+    /// 默认只改归属，不改变前台，应用等用户切到目标窗口时才显示。
+    private func move(_ id: String, from owner: Seat, to target: Int?, opening: Bool = false) {
         guard owner.id != target, let app = owner.entry.hostedApps.first(where: { $0.bundleID == id }) else { return }
+        let move = Move(target: target, opening: opening)
         if owner.id != 0, owner.process == nil {
-            release(id, from: owner)
-            return receive(app, in: target, from: owner, origin: nil)
+            receive(app, for: move, from: owner, origin: nil, hidden: false, opening: opening)
+            return release(id, from: owner)
         }
-        moving[id] = .some(target)
+        moving[id] = move
         send(.handOver(id: id), to: owner)
     }
 
@@ -192,23 +214,24 @@ final class StitchWindows {
         owner.entry.hostedApps.removeAll { $0.bundleID == id }
         save()
         refresh()
+        if owner.entry.hostedApps.isEmpty { closeEmptied(owner) }
     }
 
-    private func receive(_ app: HostedAppEntry, in target: Int?, from source: Seat, origin: CGPoint?) {
-        // 等待系统移出分组期间，目标窗口可能已经关闭。
-        if let target, let seat = seats.first(where: { $0.id == target }) {
-            current = seat
-            if seat.id != 0, seat.process == nil {
-                seat.entry.hostedApps.append(app)
-                save()
-                return launch(seat, waiting: false)
+    private func receive(_ app: HostedAppEntry, for move: Move, from source: Seat, origin: CGPoint?, hidden: Bool, opening: Bool) {
+        // 等待原窗口交出期间，目标窗口可能已经关闭。
+        if let target = move.target, let seat = seats.first(where: { $0.id == target }) {
+            if opening { current = seat }
+            guard seat.id != 0, seat.process == nil else {
+                return send(.receive(path: app.path, hidden: hidden, opening: opening), to: seat)
             }
-            return send(.add(path: app.path), to: seat)
+            seat.entry.hostedApps.append(app)
+            save()
+            return launch(seat, waiting: !opening, hidden: hidden ? [app.bundleID] : [])
         }
-        // 刚移出来的应用还在原来的位置，错开一点才看得出是两个窗口。
+        // 与原窗口错开一点，切过去时才看得出是两个窗口。
         append(
             WindowEntry(hostedApps: [app], sharedWindowSize: source.entry.sharedWindowSize),
-            origin: origin.map { CGPoint(x: $0.x + 28, y: $0.y + 28) }
+            origin: origin.map { CGPoint(x: $0.x + 28, y: $0.y + 28) }, waiting: !opening, hidden: hidden ? [app.bundleID] : []
         )
     }
 

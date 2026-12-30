@@ -164,7 +164,7 @@ final class AppCell: RailCell {
     var isActive = false
     var onDrag: ((AppCell, NSEvent) -> Void)?
     var onDrop: ((AppCell, NSEvent) -> Void)?
-    var makeMenu: (() -> NSMenu)?
+    var onMenu: ((AppCell) -> Void)?
     private var icon: NSImage?
     private let iconLayer = CALayer()
     private let ring = CAShapeLayer()
@@ -275,15 +275,14 @@ final class AppCell: RailCell {
 
     override func rightMouseDown(with event: NSEvent) { popUpMenu() }
 
-    /// 菜单不挂在底板上弹出，否则系统会把底板提到应用窗口上方。
     private func popUpMenu() {
         onHover?(self, false)
-        makeMenu?().popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+        onMenu?(self)
     }
 
     override func accessibilityPerformShowMenu() -> Bool {
-        guard let menu = makeMenu?() else { return false }
-        return menu.popUp(positioning: nil, at: NSPoint(x: bounds.maxX, y: 0), in: self)
+        popUpMenu()
+        return onMenu != nil
     }
 }
 
@@ -340,11 +339,14 @@ protocol RailViewDelegate: AnyObject {
     func railShowSettings()
     func railShowUpdate()
     /// 右键菜单里与窗口有关的部分。`id` 为空时是侧栏空白处的菜单。
-    func railMenuItems(for id: String?) -> [NSMenuItem]
+    func railMenuItems(for id: String?) -> [RailMenu.Entry]
+    /// 菜单打开期间接收这些按键，为空时归还。
+    func railCaptureKeys(_ keys: [Int: () -> Void]?)
 }
 
 extension RailViewDelegate {
-    func railMenuItems(for id: String?) -> [NSMenuItem] { [] }
+    func railMenuItems(for id: String?) -> [RailMenu.Entry] { [] }
+    func railCaptureKeys(_ keys: [Int: () -> Void]?) {}
 }
 
 /// 发现新版本后出现在设置按钮上方。圆圈在更新时变成进度。
@@ -463,7 +465,6 @@ protocol RailSource: AnyObject {
 
 extension StitchController: RailSource {
     func add(_ url: URL, opening: Bool) { add(url, dropped: nil, opening: opening, at: nil) }
-    func remove(_ id: String) { remove(id, then: nil) }
 }
 
 /// 左侧应用栏。
@@ -495,6 +496,7 @@ final class RailView: PlateView {
         [logo, scroll, update, settings].forEach(addSubview)
         [add, update, settings].forEach(showName)
         update.isHidden = true
+        popupMenu.captureKeys = { [weak self] in self?.delegate?.railCaptureKeys($0) }
         update.onClick = { [weak self] in self?.delegate?.railShowUpdate() }
 
         add.onClick = { [weak self] in self?.delegate?.railShowApps() }
@@ -514,13 +516,14 @@ final class RailView: PlateView {
 
     let nameTag = NameTag()
     let windowList = WindowList()
+    let popupMenu = RailMenu()
     /// 拖入引导期间由引导显示提示，不再显示名称。
     var showsNames = true { didSet { if !showsNames { hideNames() } } }
 
     private func showName(_ cell: RailCell) {
         cell.onHover = { [weak self] cell, isHovering in
             guard let self else { return }
-            if isHovering, self.drag == nil, self.showsNames {
+            if isHovering, self.drag == nil, self.showsNames, !self.popupMenu.isOpen {
                 self.presentName(of: cell)
             } else {
                 self.nameTag.hide(for: cell)
@@ -543,6 +546,7 @@ final class RailView: PlateView {
     func hideNames() {
         nameTag.hide()
         windowList.close()
+        popupMenu.close()
     }
 
     /// 指针是否在侧栏上。
@@ -567,11 +571,9 @@ final class RailView: PlateView {
         superview?.mouseDown(with: event)
     }
 
-    /// 与应用的菜单一样不挂在底板上。
     override func rightMouseDown(with event: NSEvent) {
-        let menu = NSMenu()
-        delegate?.railMenuItems(for: nil).forEach(menu.addItem)
-        if menu.numberOfItems > 0 { menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil) }
+        hideNames()
+        popupMenu.open(delegate?.railMenuItems(for: nil) ?? [], name: nil, for: nil, palette: palette)
     }
 
     override func mouseDragged(with event: NSEvent) { superview?.mouseDragged(with: event) }
@@ -682,7 +684,7 @@ final class RailView: PlateView {
         showName(cell)
         let id = app.id
         cell.onClick = { [weak self] in self?.controller.press(id) }
-        cell.makeMenu = { [weak self] in self?.menu(for: id) ?? NSMenu() }
+        cell.onMenu = { [weak self] in self?.openMenu(for: $0) }
         cell.onDrag = { [weak self] cell, event in self?.dragged(cell, event) }
         cell.onDrop = { [weak self] cell, event in self?.dropped(cell, event) }
         cell.setFrameSize(NSSize(width: bounds.width, height: AppCell.height))
@@ -887,24 +889,25 @@ final class RailView: PlateView {
 
     // MARK: - 右键菜单
 
-    private func menu(for id: String) -> NSMenu {
-        let menu = NSMenu()
-        windowList.close()
-        if let app = controller.apps.first(where: { $0.id == id }), app.windows.count > 1 {
-            for window in app.windows {
-                let title = window.title.isEmpty ? app.name : window.title
-                menu.addItem(ActionItem(title.count > 40 ? title.prefix(40) + "…" : title, isOn: window.id == app.currentWindow) { [weak self] in
+    private func openMenu(for cell: AppCell) {
+        let id = cell.app.id
+        guard let app = controller.apps.first(where: { $0.id == id }) else { return }
+        hideNames()
+        var entries: [RailMenu.Entry] = []
+        if app.windows.count > 1 {
+            entries += app.windows.map { window in
+                .item(window.title.isEmpty ? app.name : window.title, isOn: window.id == app.currentWindow) { [weak self] in
                     self?.controller.activate(id, window: window.id)
-                })
+                }
             }
-            menu.addItem(.separator())
+            entries.append(.separator)
         }
-        menu.addItem(ActionItem("切换到此应用") { [weak self] in self?.controller.activate(id) })
-        menu.addItem(ActionItem("移到首位") { [weak self] in self?.controller.move(id, to: 0) })
-        delegate?.railMenuItems(for: id).forEach(menu.addItem)
-        menu.addItem(.separator())
-        menu.addItem(ActionItem("从窗口中移除") { [weak self] in self?.controller.remove(id) })
-        return menu
+        entries.append(.item("切换到此应用") { [weak self] in self?.controller.activate(id) })
+        entries.append(.item("移到首位") { [weak self] in self?.controller.move(id, to: 0) })
+        entries += delegate?.railMenuItems(for: id) ?? []
+        entries.append(.separator)
+        entries.append(.item("从窗口中移除") { [weak self] in self?.controller.remove(id) })
+        popupMenu.open(entries, name: app.name, for: cell, palette: palette)
     }
 }
 

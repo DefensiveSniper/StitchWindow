@@ -12,18 +12,28 @@ final class HotKeys {
     private let onPress: (Int) -> Void
     private var table = ShortcutTable.standard
     private var registered: [EventHotKeyRef] = []
-    private static let escapeID = 100
-    private var escape: EventHotKeyRef?
-    /// 设置期间由本应用接收 Esc。面板不取得键盘焦点，用这个方式关闭才不会影响正在使用的应用。
-    var onEscape: (() -> Void)? {
-        didSet {
-            if let escape { UnregisterEventHotKey(escape) }
-            escape = nil
-            guard onEscape != nil else { return }
+    /// 临时接收的按键，编号是这个数加上键码。
+    private static let captureBase = 1000
+    private var captured: [Int: () -> Void] = [:]
+    private var captures: [EventHotKeyRef] = []
+    private weak var captureOwner: AnyObject?
+
+    /// 面板打开期间由本应用接收这些按键。面板不取得键盘焦点，用这个方式操作才不会影响正在使用的应用。
+    ///
+    /// 新的面板会接替旧的。`keys` 为空时归还，只对当前的持有者有效。
+    func capture(_ keys: [Int: () -> Void]?, for owner: AnyObject) {
+        if keys == nil, captureOwner !== owner { return }
+        captures.forEach { UnregisterEventHotKey($0) }
+        captures = []
+        captured = keys ?? [:]
+        captureOwner = keys == nil ? nil : owner
+        for code in captured.keys {
+            var reference: EventHotKeyRef?
             RegisterEventHotKey(
-                UInt32(kVK_Escape), 0, EventHotKeyID(signature: Self.signature, id: UInt32(Self.escapeID)),
-                GetApplicationEventTarget(), 0, &escape
+                UInt32(code), 0, EventHotKeyID(signature: Self.signature, id: UInt32(Self.captureBase + code)),
+                GetApplicationEventTarget(), 0, &reference
             )
+            if let reference { captures.append(reference) }
         }
     }
 
@@ -41,7 +51,7 @@ final class HotKeys {
             let position = Int(key.id)
             MainActor.assumeIsolated {
                 let keys = Unmanaged<HotKeys>.fromOpaque(context).takeUnretainedValue()
-                if position == HotKeys.escapeID { keys.onEscape?() } else { keys.onPress(position) }
+                if position >= HotKeys.captureBase { keys.captured[position - HotKeys.captureBase]?() } else { keys.onPress(position) }
             }
             return noErr
         }, 1, &pressed, Unmanaged.passUnretained(self).toOpaque(), nil)

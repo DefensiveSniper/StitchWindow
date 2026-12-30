@@ -99,11 +99,8 @@ final class AppSettings {
 
     // MARK: - 快捷键
 
-    /// 设置后由本应用接收 Esc，用完必须清空。
-    var onEscape: (() -> Void)? {
-        get { hotKeys.onEscape }
-        set { hotKeys.onEscape = newValue }
-    }
+    /// 面板打开期间由本应用接收这些按键，关闭时必须传空归还。
+    func captureKeys(_ keys: [Int: () -> Void]?, for owner: AnyObject) { hotKeys.capture(keys, for: owner) }
 
     /// 修改侧栏第 `position` 个位置的快捷键，`nil` 表示清除。不能使用时返回原因，并保持原样。
     func setShortcut(_ shortcut: Shortcut?, at position: Int) -> String? {
