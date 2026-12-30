@@ -9,7 +9,7 @@ final class WindowLinkTests: XCTestCase {
         let messages: [WindowCommand] = [
             .start(entry, waiting: true, origin: CGPoint(x: -10, y: 20), hidden: ["a"]), .start(WindowEntry(), waiting: false, origin: nil, hidden: []),
             .update(theme: .dark, others: [WindowSummary(id: 2, title: "微信、QQ", apps: ["a", "b"])]),
-            .show, .press(position: 3), .receive(path: "/b.app", hidden: true, opening: false), .handOver(id: "a"), .letGo(id: "a"), .close
+            .show, .press(position: 3), .receive(path: "/b.app", hidden: true, opening: false), .handOver(id: "a"), .letGo(id: "a")
         ]
         let data = try messages.map(WindowLink.encode).reduce(Data(), +)
         for size in [1, 7, data.count] {
@@ -24,6 +24,6 @@ final class WindowLinkTests: XCTestCase {
 
     func testDamagedLineDoesNotBlockTheNextOne() throws {
         var reader = WindowLink.Reader<WindowReport>()
-        XCTAssertEqual(reader.read(Data("oops\n".utf8) + (try WindowLink.encode(WindowReport.focused))), [.focused])
+        XCTAssertEqual(reader.read(Data("oops\n".utf8) + (try WindowLink.encode(WindowReport.quit))), [.quit])
     }
 }

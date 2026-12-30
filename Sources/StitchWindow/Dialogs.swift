@@ -82,6 +82,6 @@ final class DialogPresenter: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         window = nil
         settingsView = nil
-        if returnsFocus { windows.local.controller.returnFocus() }
+        if returnsFocus { windows.local?.controller.returnFocus() }
     }
 }

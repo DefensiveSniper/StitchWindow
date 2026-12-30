@@ -124,19 +124,14 @@ private final class RenameView: NSView {
         field.cell?.isScrollable = true
         field.setAccessibilityLabel("窗口分组名称")
 
-        let hint = NSTextField(labelWithString: "留空恢复自动名称")
-        hint.font = .systemFont(ofSize: 11)
-        hint.textColor = palette.secondaryText
         let save = PillButton("保存", style: .primary, palette: palette, handler: onSave)
         let cancel = PillButton("取消", style: .plain, palette: palette, handler: onCancel)
-        [field, hint, cancel, save].forEach(addSubview)
+        [field, cancel, save].forEach(addSubview)
         for button in [cancel, save] { button.setFrameSize(button.intrinsicContentSize) }
-        hint.sizeToFit()
         field.frame = NSRect(x: box.minX + 8, y: box.midY - 8.5, width: box.width - 16, height: 17)
         let row = box.minY - 12 - save.frame.height
         save.setFrameOrigin(NSPoint(x: box.maxX - save.frame.width, y: row))
         cancel.setFrameOrigin(NSPoint(x: save.frame.minX - 4 - cancel.frame.width, y: row))
-        hint.setFrameOrigin(NSPoint(x: box.minX + 4, y: row + (save.frame.height - hint.frame.height) / 2))
     }
 
     @available(*, unavailable)

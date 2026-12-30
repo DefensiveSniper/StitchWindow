@@ -23,7 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = MainMenu.make(app: [
             ActionItem("新建窗口", key: "n") { [weak self] in self?.openWindow() },
             ActionItem("设置…", key: ",") { [weak self] in self?.showSettings() }
-        ])
+        ], quit: ActionItem("退出 StitchWindow", key: "q") { [weak self] in self?.quitWindow() })
         windows.onChange = { [weak self] in self?.reload() }
         windows.showSettings = { [weak self] in self?.showSettings() }
         settings.onChange = { [weak self] in
@@ -59,7 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.practice = nil
                 self.settings.finishFirstRun()
                 // 真实的底板出现在同一个位置，看起来是同一个窗口。
-                self.windows.local.host.startOrigin = practice.panel.frame.origin
+                self.windows.local?.host.startOrigin = practice.panel.frame.origin
                 self.begin()
                 practice.close()
                 if needsTrust { AX.openTrustSettings() }
@@ -79,7 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self, let practice = self.practice else { return }
                 self.practice = nil
                 practice.close()
-                self.windows.local.controller.returnFocus()
+                self.windows.local?.controller.returnFocus()
             })
         )
         self.practice = practice
@@ -90,13 +90,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         if let practice { return practice.showWindow() }
         // 系统隐藏其他应用时也会激活底板，只有明确的重新打开请求才能恢复窗口。
-        windows.local.controller.reorder()
+        windows.local?.controller.reorder()
     }
 
     func applicationDidResignActive(_ notification: Notification) { practice?.showHint() }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if let practice { practice.showWindow() } else if !dialogs.isPresenting { windows.local.controller.showMain() }
+        if let practice { practice.showWindow() } else if !dialogs.isPresenting { windows.reopen() }
         return false
     }
 
@@ -109,7 +109,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidChangeScreenParameters(_ notification: Notification) {
         practice?.screensChanged()
-        windows.local.controller.screensChanged()
+        windows.local?.controller.screensChanged()
+    }
+
+    // MARK: - 退出
+
+    /// 主进程的窗口按 ⌘Q。设置窗口开着时一起关闭。
+    private func quitWindow() {
+        guard statusBar != nil, practice == nil else { return NSApp.terminate(nil) }
+        dialogs.close(returningFocus: false)
+        if windows.local != nil, !windows.quitLocal() { NSApp.terminate(nil) }
+    }
+
+    /// 主进程还要为其他窗口服务，从 Dock 退出它时只收起自己的窗口。菜单栏、更新、注销等其他来源都结束整个应用。
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard statusBar != nil, practice == nil, Self.isAskedByDock else { return .terminateNow }
+        return windows.quitLocal() ? .terminateCancel : .terminateNow
+    }
+
+    /// 在 Dock 或 ⌘Tab 里退出时，请求由 Dock 发来。注销和关机的请求带有原因，不能拦下。
+    private static var isAskedByDock: Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent, event.eventClass == kCoreEventClass,
+              event.eventID == kAEQuitApplication, event.attributeDescriptor(forKeyword: kAEQuitReason) == nil,
+              let sender = event.attributeDescriptor(forKeyword: keySenderPIDAttr)?.int32Value else { return false }
+        return NSRunningApplication(processIdentifier: sender)?.bundleIdentifier == "com.apple.dock"
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -128,7 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func reload() {
         practice?.update(settings.preferences)
-        windows.local.reload()
+        windows.local?.reload()
         dialogs.reload()
     }
 

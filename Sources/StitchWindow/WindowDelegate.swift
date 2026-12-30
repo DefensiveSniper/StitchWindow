@@ -14,7 +14,7 @@ final class WindowDelegate: NSObject, NSApplicationDelegate {
             ActionItem("新建窗口", key: "n") { [weak self] in self?.report(.open) },
             ActionItem("关闭这个窗口", key: "w") { [weak self] in self?.report(.close) },
             ActionItem("设置…", key: ",") { [weak self] in self?.report(.showSettings) }
-        ])
+        ], quit: ActionItem("退出 StitchWindow", key: "q") { NSApp.terminate(nil) })
         watchers.append(NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
             DispatchQueue.main.async { self?.window?.reload() }
         })
@@ -57,11 +57,11 @@ final class WindowDelegate: NSObject, NSApplicationDelegate {
 @MainActor
 enum MainMenu {
     /// 没有编辑菜单时，文本框无法使用复制、粘贴等快捷键。
-    static func make(app items: [NSMenuItem]) -> NSMenu {
+    static func make(app items: [NSMenuItem], quit: NSMenuItem) -> NSMenu {
         let app = NSMenu()
         items.forEach(app.addItem)
         app.addItem(.separator())
-        app.addItem(withTitle: "退出 StitchWindow", action: #selector(NSApplication.terminate), keyEquivalent: "q")
+        app.addItem(quit)
         let edit = NSMenu(title: "编辑")
         edit.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
         edit.addItem(withTitle: "剪切", action: #selector(NSText.cut), keyEquivalent: "x")

@@ -30,7 +30,6 @@ public enum WindowCommand: Codable, Equatable, Sendable {
     case handOver(id: String)
     /// 应用已经被系统放进另一个窗口的分组，直接放手。
     case letGo(id: String)
-    case close
 }
 
 /// 窗口告诉主进程的事情。
@@ -48,7 +47,7 @@ public enum WindowReport: Codable, Equatable, Sendable {
     /// 用户关掉了窗口里唯一的应用。
     case emptied
     case showSettings
-    /// 退出整个 StitchWindow，不只是这个窗口。
+    /// 只退出这个窗口，分组留着。
     case quit
     case notice(String)
 }

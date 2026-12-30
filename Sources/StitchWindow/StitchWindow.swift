@@ -41,14 +41,13 @@ final class StitchWindow {
             let origin = controller.clientOrigin
             controller.handOver(id) { [report] in report(.handedOver(id: id, path: $0.path, origin: origin, hidden: $1)) }
         case .letGo(let id): controller.letGo(id)
-        case .close: clear()
         }
     }
 
-    /// 最后一个应用正在移出分组时，等它完成再清空。
-    private func clear() {
-        guard controller.isGrouping else { return controller.clear() }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.clear() }
+    /// 恢复被隐藏的应用并收起底板。之后不能再使用，重新打开时另建一个。
+    func shutdown() {
+        controller.shutdown()
+        host.apply(mode: .hidden, frame: nil, dragging: false)
     }
 
     func reload() {

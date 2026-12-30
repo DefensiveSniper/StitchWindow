@@ -53,7 +53,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             menu.addItem(ActionItem("更新到 \(release.version) 并重启") { settings.updates.install() })
         }
         menu.addItem(.separator())
-        menu.addItem(ActionItem("退出 StitchWindow") { NSApp.terminate(nil) })
+        // 窗口自己的退出只作用于一个窗口，这里结束全部。
+        menu.addItem(ActionItem(windows.openCount > 1 ? "退出全部窗口" : "退出 StitchWindow") { NSApp.terminate(nil) })
     }
 
     /// 模板图像只有一种颜色，缝线在两块图形之间的空隙里显现。

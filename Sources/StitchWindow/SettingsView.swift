@@ -35,7 +35,7 @@ final class SettingsView: NSView {
 
     private let windows: StitchWindows
     private var settings: AppSettings { windows.settings }
-    private var stageEnabled: Bool { windows.local.controller.stageEnabled }
+    private var stageEnabled: Bool { StageGrouper.enabled }
     private let onPractice: () -> Void
     private let rail = NSView()
     private let content = NSView()
@@ -56,7 +56,7 @@ final class SettingsView: NSView {
         self.windows = windows
         self.onPractice = onPractice
         palette = .current(windows.settings.preferences.theme)
-        wasStageEnabled = windows.local.controller.stageEnabled
+        wasStageEnabled = StageGrouper.enabled
         super.init(frame: NSRect(x: 0, y: 0, width: Self.width, height: page.height))
         for card in [rail, content] {
             card.wantsLayer = true

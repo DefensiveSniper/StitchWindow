@@ -7,7 +7,7 @@ final class StitchWindows {
     private final class Seat {
         let id: Int
         var entry: WindowEntry
-        /// 为空时是主进程自己的窗口，或子进程已经退出。
+        /// 为空时是主进程自己的窗口，或窗口已经退出，只留着分组。
         var process: WindowProcess?
 
         init(id: Int, entry: WindowEntry) {
@@ -19,7 +19,8 @@ final class StitchWindows {
     }
 
     let settings: AppSettings
-    private(set) var local: StitchWindow!
+    /// 主进程里的窗口，退出后为空。主进程继续运行，其他窗口仍要靠它接收快捷键、保存设置和使用辅助功能权限。
+    private(set) var local: StitchWindow?
     private var seats: [Seat]
     /// 最近使用的窗口，快捷键对它起作用。
     private var current: Seat
@@ -40,13 +41,23 @@ final class StitchWindows {
         seats = settings.preferences.windows.enumerated().map { Seat(id: $0.offset, entry: $0.element) }
         nextID = seats.count
         current = seats[0]
-        let first = seats[0]
-        local = StitchWindow(settings: settings, entry: first.entry) { [weak self] in self?.handle($0, from: first) }
-        local.onChange = { [weak self] in self?.onChange() }
+        local = makeLocal()
         settings.onShortcut = { [weak self] in
             if let self { self.send(.press(position: $0), to: self.current) }
         }
     }
+
+    private func makeLocal() -> StitchWindow {
+        let first = seats[0]
+        let window = StitchWindow(settings: settings, entry: first.entry) { [weak self] in self?.handle($0, from: first) }
+        window.onChange = { [weak self] in self?.onChange() }
+        return window
+    }
+
+    /// 窗口正在运行。退出的窗口仍在 `seats` 里，可以从菜单栏重新打开。
+    private func isOpen(_ seat: Seat) -> Bool { seat.id == 0 ? local != nil : seat.process != nil }
+    private func hasOthersOpen(than seat: Seat) -> Bool { seats.contains { $0 !== seat && isOpen($0) } }
+    var openCount: Int { seats.filter(isOpen).count }
 
     /// 快捷键设置页显示的应用。
     var shownApps: [HostedApp] {
@@ -56,7 +67,7 @@ final class StitchWindows {
     func start() {
         refresh()
         // 只有第一个窗口在启动时取得前台，其他窗口等用户切到其中的应用时再出现，避免启动时来回跳动。
-        local.perform(.start(seats[0].entry, waiting: false, origin: nil, hidden: []), relayed: false)
+        local?.perform(.start(seats[0].entry, waiting: false, origin: nil, hidden: []), relayed: false)
         for seat in seats.dropFirst() { launch(seat, waiting: true) }
     }
 
@@ -64,7 +75,7 @@ final class StitchWindows {
     func shutdown() {
         let running = seats.compactMap(\.process)
         running.forEach { $0.finish() }
-        local.controller.shutdown()
+        local?.shutdown()
         let deadline = Date(timeIntervalSinceNow: 2)
         while running.contains(where: \.isRunning), Date() < deadline { usleep(20_000) }
     }
@@ -75,21 +86,29 @@ final class StitchWindows {
         for seat in seats {
             let others = all.filter { $0.id != seat.id && !(($0.id == 0) && $0.apps.isEmpty) }
             let update = WindowCommand.update(theme: settings.preferences.theme, others: others)
-            if seat.id == 0 { local.perform(update, relayed: false) } else { seat.process?.send(update) }
+            if seat.id == 0 { local?.perform(update, relayed: false) } else { seat.process?.send(update) }
         }
     }
 
     // MARK: - 与窗口往来
 
     private func launch(_ seat: Seat, waiting: Bool, origin: CGPoint? = nil, hidden: [String] = []) {
-        guard seat.id != 0, seat.process == nil else { return }
+        guard !isOpen(seat) else { return }
+        guard seat.id != 0 else {
+            NSApp.setActivationPolicy(.regular)
+            local = makeLocal()
+            refresh()
+            local?.perform(.start(seat.entry, waiting: waiting, origin: origin, hidden: hidden), relayed: false)
+            return
+        }
         do {
             seat.process = try WindowProcess(
                 onReport: { [weak self, weak seat] in
                     if let self, let seat { self.handle($0, from: seat) }
                 },
-                // 用户可以从 Dock 退出单个窗口。应用列表仍保留，下次启动或从菜单选中时恢复。
-                onExit: { [weak seat] in seat?.process = nil }
+                onExit: { [weak self, weak seat] crashed in
+                    if let self, let seat { self.exited(seat, crashed: crashed) }
+                }
             )
         } catch {
             return settings.onNotice("无法打开窗口：\(error.localizedDescription)")
@@ -99,9 +118,9 @@ final class StitchWindows {
     }
 
     private func send(_ command: WindowCommand, to seat: Seat) {
-        if seat.id == 0 { return local.perform(command, relayed: false) }
         // 启动后会自己来到前台，不需要再发「显示」。
-        if seat.process == nil { launch(seat, waiting: false) } else { seat.process?.send(command) }
+        guard isOpen(seat) else { return launch(seat, waiting: false) }
+        if seat.id == 0 { local?.perform(command, relayed: false) } else { seat.process?.send(command) }
     }
 
     private func handle(_ report: WindowReport, from seat: Seat) {
@@ -138,14 +157,21 @@ final class StitchWindows {
             receive(HostedAppEntry(bundleID: id, path: path), for: move, from: seat, origin: origin, hidden: hidden,
                     opening: move.opening || (seat.ids == [id] && !hidden))
         case .showSettings: showSettings()
-        case .quit: NSApp.terminate(nil)
+        // 请求来自窗口自己的菜单，等它处理完这次点击再收起。
+        case .quit: DispatchQueue.main.async { [weak self] in self?.quit(seat) }
         case .notice(let text): settings.onNotice(text)
         }
     }
 
     private func save() { settings.save(windows: seats.map(\.entry)) }
 
-    // MARK: - 新建和关闭
+    // MARK: - 新建、退出和关闭
+
+    /// 用户再次打开 StitchWindow。第一个窗口退出后，这样可以让它回来。
+    func reopen() {
+        let first = seats[0]
+        send(.show, to: isOpen(first) || !first.entry.hostedApps.isEmpty ? first : current)
+    }
 
     func open() {
         // 已经有空窗口时直接用它。
@@ -169,24 +195,70 @@ final class StitchWindows {
 
     /// 还有别的窗口在用时，空了的窗口自动关闭。只剩它一个时留下来显示欢迎页。
     private func closeEmptied(_ seat: Seat) {
-        guard seats.contains(where: { $0 === seat }), seats.contains(where: { $0 !== seat && ($0.id != 0 || !$0.entry.hostedApps.isEmpty) }) else { return }
+        guard seats.contains(where: { $0 === seat }), hasOthersOpen(than: seat) else { return }
         close(seat)
     }
 
-    /// 关闭窗口只解除托管，里面的应用继续运行。
+    /// 退出一个窗口，它的分组和名称留着。最后一个窗口退出时结束整个应用。
+    private func quit(_ seat: Seat) {
+        guard isOpen(seat) else { return }
+        guard hasOthersOpen(than: seat) else { return NSApp.terminate(nil) }
+        // 子进程收拾好以后由 `exited` 接着处理。
+        guard seat.id == 0 else { return seat.process?.finish() ?? () }
+        stopLocal()
+        settle(without: seat)
+    }
+
+    /// 退出主进程里的窗口。没有别的窗口时返回假，由调用者结束整个应用。
+    func quitLocal() -> Bool {
+        guard local != nil, hasOthersOpen(than: seats[0]) else { return false }
+        quit(seats[0])
+        return true
+    }
+
+    /// 从 Dock 或用 ⌘Q 退出子进程时，也会走到这里。
+    private func exited(_ seat: Seat, crashed: Bool) {
+        seat.process = nil
+        guard seats.contains(where: { $0 === seat }) else { return }
+        // 空窗口没有可以保留的分组。
+        if seat.entry.hostedApps.isEmpty { seats.removeAll { $0 === seat } }
+        settle(without: seat, crashed: crashed)
+    }
+
+    /// 关闭窗口会解散分组，里面的应用继续运行。
     private func close(_ seat: Seat) {
-        // 主进程还要管理菜单栏和快捷键，它的窗口清空后留作下一个新窗口。
-        guard seat.id != 0 else {
-            local.perform(.close, relayed: false)
-            if let next = seats.dropFirst().first { current = next }
-            return onChange()
+        if seat.id == 0 {
+            // 最后一个应用正在移出分组时，等它完成。
+            if local?.controller.isGrouping == true {
+                return DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.close(seat) }
+            }
+            stopLocal()
+            // 主进程的位置一直留着，下次新建窗口时先用它。
+            seat.entry = WindowEntry()
+        } else {
+            seats.removeAll { $0 === seat }
+            seat.process?.finish()
         }
-        seats.removeAll { $0 === seat }
-        seat.process?.finish()
-        if current === seat { current = seats[0] }
+        settle(without: seat)
+    }
+
+    /// 收起主进程的窗口，恢复它隐藏的应用。没有窗口时，主进程也不该在 Dock 里留下图标。
+    private func stopLocal() {
+        guard let window = local else { return }
+        window.shutdown()
+        local = nil
+        NSApp.setActivationPolicy(.accessory)
+    }
+
+    /// 一个窗口退出或关闭以后，让其余窗口接着工作。
+    private func settle(without seat: Seat, crashed: Bool = false) {
+        // 快捷键不能再送到它那里，否则会把它重新打开。
+        if current === seat, let next = seats.first(where: { $0 !== seat && isOpen($0) }) { current = next }
         save()
         refresh()
         onChange()
+        // 意外退出时留着菜单栏图标，用户还能重新打开。
+        if openCount == 0, !crashed { NSApp.terminate(nil) }
     }
 
     // MARK: - 在窗口之间移动应用
@@ -195,7 +267,7 @@ final class StitchWindows {
     private func move(_ id: String, from owner: Seat, to target: Int?, opening: Bool = false) {
         guard owner.id != target, let app = owner.entry.hostedApps.first(where: { $0.bundleID == id }) else { return }
         let move = Move(target: target, opening: opening)
-        if owner.id != 0, owner.process == nil {
+        if !isOpen(owner) {
             receive(app, for: move, from: owner, origin: nil, hidden: false, opening: opening)
             return release(id, from: owner)
         }
@@ -204,7 +276,7 @@ final class StitchWindows {
     }
 
     private func release(_ id: String, from owner: Seat) {
-        if owner.id == 0 || owner.process != nil { return send(.letGo(id: id), to: owner) }
+        if isOpen(owner) { return send(.letGo(id: id), to: owner) }
         owner.entry.hostedApps.removeAll { $0.bundleID == id }
         save()
         refresh()
@@ -215,7 +287,7 @@ final class StitchWindows {
         // 等待原窗口交出期间，目标窗口可能已经关闭。
         if let target = move.target, let seat = seats.first(where: { $0.id == target }) {
             if opening { current = seat }
-            guard seat.id != 0, seat.process == nil else {
+            guard !isOpen(seat) else {
                 return send(.receive(path: app.path, hidden: hidden, opening: opening), to: seat)
             }
             seat.entry.hostedApps.append(app)
@@ -239,7 +311,7 @@ final class StitchWindows {
                 if let self { self.send(.show, to: listed.first ?? self.seats[0]) }
             }]
             : listed.map { seat in
-                ActionItem(seat.entry.title, isOn: seat === current) { [weak self] in self?.send(.show, to: seat) }
+                ActionItem(isOpen(seat) ? seat.entry.title : "重新打开「\(seat.entry.title)」", isOn: seat === current) { [weak self] in self?.send(.show, to: seat) }
             }
         items.append(.separator())
         items.append(ActionItem("新建窗口") { [weak self] in self?.open() })
@@ -269,12 +341,15 @@ final class WindowProcess {
     private let output = Pipe()
     var isRunning: Bool { process.isRunning }
 
-    init(onReport: @escaping (WindowReport) -> Void, onExit: @escaping () -> Void) throws {
+    init(onReport: @escaping (WindowReport) -> Void, onExit: @escaping @MainActor (_ crashed: Bool) -> Void) throws {
         process.executableURL = Bundle.main.executableURL
         process.arguments = [Self.argument]
         process.standardInput = input
         process.standardOutput = output
-        process.terminationHandler = { _ in DispatchQueue.main.async { MainActor.assumeIsolated(onExit) } }
+        process.terminationHandler = { process in
+            let crashed = process.terminationReason == .uncaughtSignal
+            DispatchQueue.main.async { MainActor.assumeIsolated { onExit(crashed) } }
+        }
         output.fileHandleForReading.listen(onReport)
         try process.run()
         // 子进程已经退出时，写入不能让主进程一起结束。

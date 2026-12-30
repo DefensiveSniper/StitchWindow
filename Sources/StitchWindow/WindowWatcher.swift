@@ -20,7 +20,7 @@ final class WindowWatcher {
     private let onEvent: (pid_t, AXRef, Event) -> Void
     private var observers: [pid_t: AXObserver] = [:]
 
-    /// 系统的回调一直持有本对象的地址，因此它应与应用同寿命。
+    /// 系统的回调持有本对象的地址，释放前要用空集合调用 `watch` 取消登记。
     init(onEvent: @escaping (pid_t, AXRef, Event) -> Void) {
         self.onEvent = onEvent
     }

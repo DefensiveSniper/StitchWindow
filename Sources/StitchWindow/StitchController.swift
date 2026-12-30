@@ -246,6 +246,8 @@ final class StitchController {
         hiddenByUs.keys.forEach { NSRunningApplication(processIdentifier: $0)?.unhide() }
         hiddenByUs.removeAll()
         arrivals.forEach(reveal)
+        // 系统回调持有监听的地址，对象释放前要先取消登记。
+        watcher.watch([])
         save()
     }
 
@@ -253,34 +255,6 @@ final class StitchController {
     private func reveal(_ id: String) {
         guard arrivals.remove(id) != nil else { return }
         NSRunningApplication.runningApplications(withBundleIdentifier: id).forEach { $0.unhide() }
-    }
-
-    /// 放开所有应用并收起底板，进程继续运行。
-    func clear() {
-        guard !isGrouping else { return }
-        rememberCurrentSize()
-        activeID = nil
-        clientFrame = nil
-        requestedID = nil
-        pendingWindow = nil
-        grouped.removeAll()
-        snapshots.removeAll()
-        arrivals.forEach(reveal)
-        apps.removeAll()
-        sharedWindowSize = nil
-        name = nil
-        sharedOrigin = nil
-        hiddenByUs.keys.forEach { NSRunningApplication(processIdentifier: $0)?.unhide() }
-        hiddenByUs.removeAll()
-        chosenWindow = nil
-        stackedWindows.removeAll()
-        updateKnownWindows()
-        holding = nil
-        closingWindow = nil
-        stopFollowing()
-        setMode(.hidden)
-        save()
-        delegate?.stitchDidChange()
     }
 
     // MARK: - 扫描
