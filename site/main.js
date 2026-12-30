@@ -17,6 +17,9 @@ const ghost = $('.ghost');
 const cursor = $('.cursor');
 const dmg = $('.dmg');
 const replay = $('.replay');
+const group = $('.group');
+const card = $('.card');
+const shelf = $('.shelf');
 const wins = Object.fromEntries($$('.win').map(el => [el.dataset.app, el]));
 const icons = Object.fromEntries($$('.app').map(el => [el.dataset.app, el]));
 
@@ -30,7 +33,19 @@ hole.innerHTML = '<img src="icons/lark.webp" alt="">';
 $('.strip', guide).append(hole);
 tip.before(guide);
 
-for (const [app, win] of Object.entries(wins)) win.innerHTML = `<div class="fit">${APPS[app].h}</div>`;
+for (const [app, win] of Object.entries(wins)) win.innerHTML = `<div class="fit">${(APPS[app] || TALK).h}</div>`;
+
+// 第二个 StitchWindow 窗口，里面先后移来飞书和钉钉
+const mate = document.createElement('div');
+mate.className = 'group mate';
+mate.append(host.cloneNode(true), wins.lark.cloneNode(true));
+mate.insertAdjacentHTML('beforeend', '<div class="wait"><img src="icons/lark.webp" alt=""><b></b></div>');
+group.after(mate);
+
+const dots = document.createElement('i');
+dots.className = 'dots';
+dots.innerHTML = '<b></b><b></b>';
+icons.wechat.append(dots);
 
 /* ---------- 舞台坐标 ---------- */
 
@@ -43,6 +58,7 @@ const layouts = {
     base: box(20, 35, 870, 570),
     beside: box(0, 50, 562, 480), out: box(576, 150, 324, 440), drop: { x: 730, y: 320 },
     small: box(20, 40, 600, 450), large: box(20, 40, 870, 560),
+    group: box(150, 4, 746, 530), thumb: { x: 4, y: 190, k: .168 }, shelf: { x: 523, y: 562, size: 46, gap: 8 },
     normal: box(80, 90, 720, 450), full: box(0, 0, 900, 640), dmg: box(60, 110, 780, 420),
   },
   phone: {
@@ -50,6 +66,7 @@ const layouts = {
     base: box(20, 50, 600, 460),
     beside: box(0, 0, 470, 450), out: box(310, 210, 330, 340), drop: { x: 500, y: 400 },
     small: box(20, 40, 440, 446), large: box(20, 40, 600, 490),
+    group: box(104, 4, 532, 456), thumb: { x: 2, y: 160, k: .17 }, shelf: { x: 370, y: 490, size: 40, gap: 6 },
     normal: box(70, 55, 480, 450), full: box(0, 0, 640, 560), dmg: box(20, 170, 600, 340),
   },
 };
@@ -58,37 +75,99 @@ let rect;          // 底板当前的位置
 let dock = [];     // 侧栏里的应用
 let active;
 let outside = {};  // 不在底板里的窗口
+let chats = 1;     // 微信打开的窗口数
+let chat = 0;      // 眼前是微信的第几个窗口
+let mates = [];    // 移到第二个 StitchWindow 窗口的应用
+let ahead = false; // 第二个窗口在台前，第一个收进缩略图
 
 const slotY = index => 60 + index * 47;
 const client = r => box(r.x + 80, r.y + 8, r.w - 88, r.h - 16);
 const slot = app => ({ x: rect.x + 40, y: rect.y + 8 + slotY(dock.indexOf(app)) + 20 });
 const plusAt = () => ({ x: rect.x + 40, y: rect.y + 8 + slotY(dock.length) + 20 });
 
-function put(el, r, turn = 0) {
+function put(el, r) {
   el.style.width = `${r.w}px`;
   el.style.height = `${r.h}px`;
-  el.style.transform = `translate(${r.x}px, ${r.y}px) rotate(${turn}deg)`;
+  el.style.transform = `translate(${r.x}px, ${r.y}px)`;
 }
 
 function render() {
   put(host, rect);
+  const front = active === 'wechat' && chat ? 'talk' : active;
   for (const [app, win] of Object.entries(wins)) {
     const free = outside[app];
     win.classList.toggle('loose', !!free);
-    win.style.zIndex = free ? free.z : app === active ? 5 : 1;
-    win.style.opacity = free || app === active ? 1 : 0;
+    win.style.zIndex = free ? free.z : app === front ? 5 : 1;
+    win.style.opacity = free || app === front ? 1 : 0;
     const area = free || client(rect);
-    put(win, area, free?.turn);
+    put(win, area);
     win.style.setProperty('--z', zoomFor(area.w));
 
     const index = dock.indexOf(app);
     const icon = icons[app];
+    if (!icon) continue;
     icon.classList.toggle('off', index < 0);
     icon.classList.toggle('on', app === active);
     if (index >= 0) icon.style.transform = `translateY(${slotY(index)}px)`;
   }
   plus.style.transform = `translateY(${slotY(dock.length)}px)`;
+  dots.classList.toggle('open', chats > 1);
+  $$('b', dots).forEach((dot, index) => dot.classList.toggle('on', index === chat));
+  renderMate();
 }
+
+/** 第二个窗口、两组的缩略图和 Dock。 */
+function renderMate() {
+  const { x, y, k } = L.thumb;
+  const parked = `translate(${x - rect.x * k}px, ${y - rect.y * k}px) scale(${k})`;
+  const inStage = 'translate(0px, 0px) scale(1)';
+  group.style.transform = ahead ? parked : inStage;
+  mate.style.transform = ahead ? inStage : parked;
+  group.classList.toggle('away', ahead);
+  mate.classList.toggle('away', !ahead);
+  mate.classList.toggle('none', !mates.length);
+  put($('.host', mate), rect);
+  for (const area of [$('.win', mate), $('.wait', mate)]) put(area, client(rect));
+  $('.win', mate).style.setProperty('--z', zoomFor(client(rect).w));
+  $('.win', mate).style.zIndex = 5;
+  $('.wait', mate).style.zIndex = 4;
+  $('.wait b', mate).textContent = mates.map(app => APPS[app].n).join('、');
+  for (const icon of $$('.app', mate)) {
+    const index = mates.indexOf(icon.dataset.app);
+    icon.classList.toggle('off', index < 0);
+    icon.classList.toggle('on', index === 0);
+    if (index >= 0) icon.style.transform = `translateY(${slotY(index)}px)`;
+  }
+  $('.plus', mate).style.transform = `translateY(${slotY(mates.length)}px)`;
+
+  const { size, gap } = L.shelf;
+  shelf.style.padding = `${gap}px`;
+  const [first, second] = $$('.stitch', shelf);
+  $$('span', shelf).forEach((item, index) => { item.style.width = item.style.height = `${size}px`; item.style.marginLeft = index ? `${gap}px` : 0; });
+  second.classList.toggle('none', !mates.length);
+  $('img', first).style.opacity = mates.length ? 0 : 1;
+  $('svg', first).style.opacity = mates.length ? 1 : 0;
+  first.lastElementChild.innerHTML = badge(dock);
+  second.firstElementChild.innerHTML = badge(mates);
+  shelf.style.transform = `translate(${L.shelf.x}px, ${L.shelf.y}px) translateX(-50%)`;
+}
+
+/** 有多个窗口时的 Dock 图标，里面是这一组的前四个应用。尺寸与 StitchWindow.swift 的 DockIcon 一致。 */
+function badge(apps) {
+  const four = apps.slice(0, 4);
+  const side = four.length > 1 ? 272 : 484;
+  return `<rect x="100" y="100" width="824" height="824" rx="186" fill="url(#plate)"/><rect x="236" y="184" width="620" height="656" rx="120" fill="#FFF"/>`
+    + four.map((app, i) => {
+      const alone = four.length === 3 && i === 2;
+      const x = four.length === 1 ? 312 : alone ? 418 : 282 + (i % 2) * side;
+      const y = four.length === 1 ? 270 : four.length === 2 ? 376 : 240 + (i >> 1) * side;
+      return `<image href="icons/${app}.webp" x="${x + side * .09}" y="${y + side * .09}" width="${side * .82}" height="${side * .82}"/>`;
+    }).join('')
+    + `<path d="${[312, 412, 512, 612, 712].map(y => `M174 ${y + 14}l88-28`).join('')}" stroke="#FFB347" stroke-width="26" stroke-linecap="round"/>`;
+}
+shelf.innerHTML = [...Object.keys(APPS).map(app => `<span><img class="app-icon" src="icons/${app}.webp" alt=""></span>`),
+  '<span class="stitch"><img src="icon.svg" alt=""><svg viewBox="0 0 1024 1024"></svg></span>',
+  '<span class="stitch"><svg viewBox="0 0 1024 1024"></svg><em>StitchWindow-工作</em></span>'].join('');
 
 const show = app => { active = app; render(); };
 
@@ -97,6 +176,12 @@ function set(next) {
   dock = [...next.dock];
   active = next.active;
   outside = next.outside || {};
+  chats = 1;
+  chat = 0;
+  mates = [];
+  ahead = false;
+  mate.classList.remove('joined');
+  shelf.classList.toggle('open', !!next.shelf);
   host.style.opacity = next.hidden ? 0 : 1;
   render();
   if (next.hidden) for (const win of Object.values(wins)) win.style.opacity = 0;
@@ -175,6 +260,54 @@ function lead(gap) {
   hole.classList.toggle('open', gap !== undefined);
   if (gap !== undefined) hole.style.transform = `translateY(${slotY(gap)}px)`;
 }
+/** 舞台里某个元素的中心，换算成舞台坐标。 */
+function spot(el) {
+  const outer = canvas.getBoundingClientRect();
+  const inner = el.getBoundingClientRect();
+  const scale = outer.width / L.w;
+  return { x: (inner.x + inner.width / 2 - outer.x) / scale, y: (inner.y + inner.height / 2 - outer.y) / scale };
+}
+const logoAt = () => ({ x: rect.x + 40, y: rect.y + 34 });
+const seamMark = '<svg viewBox="0 0 18 26"><path d="M2 7l14-4M2 15l14-4M2 23l14-4"/></svg>';
+
+/** 在 `at` 旁边打开卡片。`middle` 时上下居中，和窗口列表一致；否则像菜单一样靠上对齐。 */
+function unfold(html, at, middle) {
+  card.innerHTML = seamMark + html;
+  const top = Math.round(middle ? at.y - card.offsetHeight / 2 : at.y - 34);
+  card.style.transform = `translate(${at.x + 48}px, ${top}px)`;
+  card.style.setProperty('--seam', `${at.y - top}px`);
+  card.classList.add('open');
+}
+const list = (name, rows, on) => `<small>${name}</small>${rows.map((row, i) => row ? `<p${i === on ? ' class="on"' : ''}>${row}</p>` : '<hr>').join('')}`;
+const chatList = () => unfold(list('微信', ['微信', TALK.n], chat), slot('wechat'), true);
+const fold = () => card.classList.remove('open');
+
+/** 点卡片里写着 `text` 的一行。 */
+async function choose(text) {
+  const row = $$('p, .keep b', card).find(el => el.textContent === text);
+  const at = spot(row);
+  // 指针停在文字右边，不挡住这一行写了什么
+  await glide(row.tagName === 'P' ? { x: at.x + row.offsetWidth / 2 - 26, y: at.y } : at, 480);
+  row.classList.add('hot');
+  await wait(260);
+  await press();
+  fold();
+}
+/** 右键图标，从菜单里选「移到…」。 */
+async function send(app, target) {
+  await glide(slot(app));
+  hint(app);
+  await wait(240);
+  await press();
+  hint();
+  unfold(list(APPS[app].n, ['切换到此应用', '移到首位', ...(mates.length ? [`移到「${APPS[mates[0]].n}」`] : []), '移到新窗口', null, '从窗口中移除']), slot(app));
+  await wait(420);
+  await choose(target);
+  dock = dock.filter(other => other !== app);
+  mates = [...mates, app];
+  render();
+}
+
 async function pick(app) {
   await glide(slot(app));
   hint(app);
@@ -195,6 +328,49 @@ const scenes = {
       for (const app of ['ding', 'chatgpt', 'lark', 'claude']) { await pick(app); await wait(520); }
     },
     end: () => show('claude'),
+  },
+  windows: {
+    pose: () => ({ rect: L.base, dock: all, active: 'wechat' }),
+    async play() {
+      appear({ x: rect.x + rect.w * .62, y: rect.y + rect.h * .7 });
+      await glide(spot($$('.rw', wins.wechat)[1]));
+      await wait(160);
+      await press();
+      await wait(80);
+      await press();
+      // 聊天窗口从会话旁边弹出，随即收进底板
+      canvas.classList.add('direct');
+      outside = { talk: { ...box(rect.x + rect.w * .3, rect.y + rect.h * .16, rect.w * .5, rect.h * .62), z: 6 } };
+      render();
+      void canvas.offsetWidth;
+      canvas.classList.remove('direct');
+      await wait(260);
+      outside = {};
+      chats = 2;
+      chat = 1;
+      render();
+      await wait(1150);
+      await glide(slot('wechat'));
+      chatList();
+      await wait(750);
+      await press();
+      chat = 0;
+      render();
+      chatList();
+      await wait(1000);
+      await choose(TALK.n);
+      chat = 1;
+      render();
+      await wait(800);
+      await glide(spot($('.lt b', wins.talk)), 750);
+      await wait(200);
+      await press();
+      chats = 1;
+      chat = 0;
+      render();
+      await wait(1100);
+    },
+    end: () => { chats = 2; chat = 1; render(); chatList(); },
   },
   add: {
     pose: () => ({ rect: L.base, dock: three, active: 'chatgpt' }),
@@ -284,6 +460,48 @@ const scenes = {
     },
     end: () => { dock = dock.filter(app => app !== 'lark'); outside = { lark: { ...L.out, z: 6 } }; render(); },
   },
+  groups: {
+    pose: () => ({ rect: L.group, dock: all, active: 'chatgpt', shelf: true }),
+    async play() {
+      appear({ x: rect.x + 280, y: rect.y + 330 });
+      await send('lark', '移到新窗口');
+      await wait(900);
+      await send('ding', '移到「飞书」');
+      await wait(800);
+      await glide({ x: L.thumb.x + rect.w * L.thumb.k * .55, y: L.thumb.y + rect.h * L.thumb.k * .6 }, 750);
+      await wait(160);
+      await press();
+      ahead = true;
+      render();
+      await wait(950);
+      mate.classList.add('joined');
+      await wait(500);
+      await glide(logoAt());
+      await wait(160);
+      await press();
+      unfold(list('飞书、钉钉', ['新建窗口', '重命名当前窗口分组', null, '退出 StitchWindow']), logoAt());
+      await wait(420);
+      await choose('重命名当前窗口分组');
+      unfold('<small>重命名当前窗口分组</small><div class="field" data-hint="飞书、钉钉"><i></i></div><div class="keep"><span>取消</span><b>保存</b></div>', logoAt());
+      await wait(520);
+      const field = $('.field', card);
+      field.classList.add('typed');
+      for (const text of ['工', '工作']) { field.innerHTML = `${text}<i></i>`; await wait(240); }
+      await choose('保存');
+      await wait(260);
+      await glide(spot($$('.stitch', shelf)[1]), 800);
+      $('em', shelf).classList.add('open');
+      await wait(1700);
+    },
+    end: () => {
+      dock = all.slice(0, 4);
+      mates = ['lark', 'ding'];
+      ahead = true;
+      mate.classList.add('joined');
+      render();
+      $('em', shelf).classList.add('open');
+    },
+  },
   size: {
     pose: () => ({ rect: L.small, dock: all, active: 'claude' }),
     async play() {
@@ -353,6 +571,8 @@ function tidy() {
   cursor.classList.remove('down');
   cursor.style.opacity = ghost.style.opacity = 0;
   menu.classList.remove('open');
+  fold();
+  $('em', shelf).classList.remove('open');
   guide.classList.remove('open');
   hole.classList.remove('open');
   plus.classList.remove('hot');
@@ -381,15 +601,21 @@ async function enter(name) {
 }
 
 for (const [app, icon] of Object.entries(icons)) {
-  icon.addEventListener('click', () => { tidy(); show(app); replay.hidden = !scenes[current].play; });
+  icon.addEventListener('click', () => {
+    tidy();
+    // 在多窗口这一屏，再点一次微信就换到它的另一个窗口
+    if (current === 'windows' && app === 'wechat' && active === 'wechat') { chats = 2; chat = 1 - chat; }
+    show(app);
+    replay.hidden = !scenes[current].play;
+  });
 }
 replay.addEventListener('click', () => enter(current));
 
 /* ---------- 滚动：侧栏导航与缝线跟着走 ---------- */
 
 const reel = $('.reel');
-const loop = 7.7;                                   // 七个导航加一段缝线分隔，首尾相接
-const beads = [...stops.map((el, i) => [el, i]), [$('.dashes'), 6.85]];
+const loop = stops.length + .7;                     // 导航加一段缝线分隔，首尾相接
+const beads = [...stops.map((el, i) => [el, i]), [$('.dashes'), stops.length - .15]];
 let current;
 
 function follow() {

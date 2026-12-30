@@ -2,7 +2,7 @@
   用色取自 Pantone 色卡（Solid Coated）：
   7687 C #1D428A  2726 C #485CC7  2727 C #307FE2  279 C #418FDE   7456 C #606EB2
   2767 C #13294B  534 C #1B365D   656 C #DDE5ED   551 C #A3C7D2   7697 C #4E87A0
-  322 C #007377   270 C #B4B5DF   2725 C #685BC7  1365 C #FFB549  171 C #FF5C39
+  300 C #005EB8   322 C #007377   270 C #B4B5DF   2725 C #685BC7  1365 C #FFB549  171 C #FF5C39
   Black 6 C #101820  426 C #25282A  2716 C #9FAEE5
   例外：演示窗口里的应用沿用各自的颜色，窗口的红黄绿按钮沿用 macOS，icon.svg 沿用应用图标，次要文字和分隔线是 2767 C 的浅色。
 */
@@ -137,7 +137,15 @@ footer a { text-underline-offset: .2em; text-decoration-thickness: 1px; }
 [data-screen=start] .stage { opacity: 0; visibility: hidden; }
 .canvas { position: absolute; left: 50%; top: 50%; transform-origin: 0 0; font-size: 14px; line-height: 1.6; color: var(--navy); visibility: hidden; }
 .canvas.ready { visibility: visible; }
-.canvas > * { position: absolute; left: 0; top: 0; }
+.canvas > *, .group > * { position: absolute; left: 0; top: 0; }
+/* 底板和里面的应用。台前调度时整组缩进左侧 */
+.group { z-index: 2; width: 100%; height: 100%; transform-origin: 0 0; transition: transform .9s var(--ease), opacity .35s; }
+.direct .group { transition: none; }
+.group.away { z-index: 1; }
+.group.away .app, .mate .app { pointer-events: none; }
+.mate.none { opacity: 0; }
+.mate .win { opacity: 0; transition: opacity .35s; }
+.mate.joined .win { opacity: 1; }
 .host, .win { transition: transform .9s var(--ease), width .9s var(--ease), height .9s var(--ease), --z .9s var(--ease), opacity .18s; }
 .direct .host, .direct .win { transition: none; }
 .host { z-index: 4; background: #101820; border-radius: 22px; box-shadow: 0 30px 60px -18px rgb(19 41 75 / .55), 0 0 0 1px rgb(255 255 255 / .16); }
@@ -149,6 +157,11 @@ footer a { text-underline-offset: .2em; text-decoration-thickness: 1px; }
 .app img { display: block; width: 100%; height: 100%; }
 .app.on { box-shadow: 0 0 0 2px #25282A, 0 0 0 4px #9FAEE5; }
 .app.off { opacity: 0; pointer-events: none; }
+/* 图标右侧的圆点：一点是一个窗口，亮的是眼前这个 */
+.dots { position: absolute; left: 45px; top: 50%; display: grid; gap: 4.5px; translate: 0 -50%; opacity: 0; transition: opacity .25s; }
+.dots.open { opacity: 1; }
+.dots b { width: 4.5px; height: 4.5px; border-radius: 50%; background: rgb(255 255 255 / .42); transition: background .2s, scale .2s; }
+.dots b.on { background: #9FAEE5; scale: 1.35; }
 .plus { width: 38px; height: 38px; margin-left: 1px; border: 1.6px dashed rgb(255 255 255 / .45); border-radius: 10px; transition: transform .5s var(--ease), background .2s; }
 .plus::before, .plus::after { content: ""; position: absolute; left: 10.4px; top: 16.4px; width: 14px; height: 2px; background: #FFF; border-radius: 1px; }
 .plus::after { transform: rotate(90deg); }
@@ -165,6 +178,39 @@ footer a { text-underline-offset: .2em; text-decoration-thickness: 1px; }
 .menu p.hot { background: rgb(255 255 255 / .16); }
 .menu img { width: 25px; height: 25px; }
 .menu small { display: block; margin-top: 6px; padding: 8px 12px 5px; border-top: 1px solid rgb(255 255 255 / .16); color: #9FAEE5; font-size: 12.5px; }
+/* 从图标旁边缝出来的卡片：窗口列表、菜单和重命名 */
+.card { z-index: 9; min-width: 162px; padding: 6px; background: #33353B; color: #F1F2F5; border-radius: 11px; box-shadow: 0 14px 34px -10px rgb(0 0 0 / .6), 0 0 0 1px rgb(255 255 255 / .14); font-size: 13px; opacity: 0; visibility: hidden; transition: opacity .14s, visibility .14s; }
+.card.open { opacity: 1; visibility: visible; }
+.card svg { position: absolute; left: -9px; top: var(--seam); width: 18px; height: 26px; margin-top: -13px; fill: none; stroke: var(--thread); stroke-width: 2.8; stroke-linecap: round; }
+.card small { display: block; height: 26px; padding: 5px 14px 0; font-size: 11px; font-weight: 600; line-height: 16px; color: #B7BAC2; white-space: nowrap; }
+.card p { position: relative; height: 30px; padding: 0 14px; border-radius: 7px; line-height: 30px; font-weight: 500; white-space: nowrap; }
+.card p.hot { background: #4A4D56; }
+.card p.on { font-weight: 600; }
+.card p.on::before { content: ""; position: absolute; left: 5px; top: 12.5px; width: 5px; height: 5px; border-radius: 50%; background: #A6BDFF; }
+.card hr { height: 1px; margin: 4px 14px; border: 0; background: rgb(255 255 255 / .14); }
+.card .field { width: 236px; height: 34px; margin: 2px 8px 0; padding: 0 9px; border: 1.5px solid #A6BDFF; border-radius: 8px; background: #2A2B2E; line-height: 31px; white-space: nowrap; }
+.card .field::before { content: attr(data-hint); color: rgb(183 186 194 / .7); }
+.card .field.typed::before { content: none; }
+.card .field i { display: inline-block; width: 1.5px; height: 16px; margin-left: 1px; vertical-align: -3px; background: #A6BDFF; }
+.card .keep { display: flex; justify-content: flex-end; gap: 4px; margin: 12px 8px 8px; line-height: 28px; font-weight: 500; }
+.card .keep > * { padding: 0 14px; border-radius: 8px; font-weight: inherit; }
+.card .keep b { background: #A6BDFF; color: #15171D; }
+.card .keep b.hot { background: #C3D2FF; }
+
+/* 第二个窗口还在缩略图里时，内容区显示应用图标 */
+.wait { display: grid; place-content: center; justify-items: center; gap: 18px; background: #2A2B2E; border-radius: 15px; color: #F1F2F5; font-size: 19px; font-weight: 600; }
+.wait img { width: 200px; height: 200px; }
+
+.shelf { z-index: 7; display: flex; border-radius: 19px; background: rgb(255 255 255 / .26); box-shadow: 0 0 0 1px rgb(255 255 255 / .22); opacity: 0; transition: opacity .3s; }
+.shelf.open { opacity: 1; }
+.shelf img, .shelf svg { display: block; width: 100%; height: 100%; }
+.shelf span { position: relative; transition: width .5s var(--ease), margin .5s var(--ease), opacity .4s; }
+.shelf span > * { position: absolute; inset: 0; transition: opacity .4s; }
+.shelf .app-icon { padding: 9%; }
+.shelf .none { width: 0 !important; margin-left: 0 !important; opacity: 0; }
+.shelf em { inset: auto auto calc(100% + 15px) 50%; translate: -50% 0; padding: 4px 13px; border-radius: 9px; background: #25282A; color: #FFF; font-size: 14px; font-style: normal; font-weight: 500; white-space: nowrap; box-shadow: 0 0 0 1px rgb(255 255 255 / .22), 0 6px 16px rgb(0 0 0 / .35); opacity: 0; }
+.shelf em::after { content: ""; position: absolute; left: 50%; top: 100%; margin: -5px 0 0 -5px; width: 10px; height: 10px; background: inherit; rotate: 45deg; }
+.shelf em.open { opacity: 1; }
 /* 拖回侧栏时的引导：侧栏浮到被拖窗口上面，图标让出一格 */
 .guide { z-index: 8; width: 80px; background: #101820; border-radius: 22px 0 0 22px; opacity: 0; transition: opacity .16s; }
 .guide.open { opacity: 1; }

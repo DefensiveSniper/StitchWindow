@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>StitchWindow：把常用应用缝进同一个窗口</title>
-<meta name="description" content="免费开源的 macOS 应用。把常用的 Mac 应用放进同一个窗口，点侧栏图标原地切换。">
+<meta name="description" content="免费开源的 macOS 应用。把常用的 Mac 应用放进同一个窗口，点侧栏图标原地切换，还能分成几组，各用一个窗口。">
 <meta name="theme-color" content="#DDE5ED">
 <meta property="og:type" content="website">
 <meta property="og:title" content="StitchWindow">
@@ -25,6 +25,7 @@
   <defs>
     <symbol id="mark" viewBox="0 0 48 36"><rect width="13" height="36" rx="5" fill="#A3C7D2"/><rect x="19" width="29" height="36" rx="5" fill="#1D428A"/><path d="M10 9l12-3.5M10 16l12-3.5M10 23l12-3.5M10 30l12-3.5" stroke="#FFB549" stroke-width="3" stroke-linecap="round"/></symbol>
     <symbol id="mark-dark" viewBox="0 0 48 36"><g fill="#A3C7D2" opacity=".5"><rect width="13" height="36" rx="5"/><rect x="19" width="29" height="36" rx="5"/></g><path d="M10 9l12-3.5M10 16l12-3.5M10 23l12-3.5M10 30l12-3.5" stroke="#FFB549" stroke-width="3" stroke-linecap="round"/></symbol>
+    <linearGradient id="plate" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#5B86F0"/><stop offset="1" stop-color="#2A4FB4"/></linearGradient>
     <symbol id="gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="2.3"/><path d="M12 5.5V3M12 21v-2.5M5.5 12H3M21 12h-2.5M7.4 7.4L5.6 5.6M18.4 18.4l-1.8-1.8M7.4 16.6l-1.8 1.8M18.4 5.6l-1.8 1.8"/></g></symbol>
   </defs>
 </svg>
@@ -39,8 +40,10 @@
     <i class="ring" aria-hidden="true"></i>
     <a class="stop" href="#start" style="--c:#1D428A"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="4.5" height="14" rx="2"/><rect x="12" y="5" width="8.5" height="14" rx="2.5"/><path d="M7 10l6-1.8M7 15l6-1.8"/></svg><span>开始</span></a>
     <a class="stop" href="#switch" style="--c:#485CC7"><svg viewBox="0 0 24 24"><path d="M4 9h14l-4-4M20 15H6l4 4"/></svg><span>切换</span></a>
+    <a class="stop" href="#windows" style="--c:#685BC7"><svg viewBox="0 0 24 24"><rect x="3.5" y="8.5" width="12" height="11" rx="2.5"/><path d="M8 5h9.5A2.5 2.5 0 0 1 20 7.5V15"/></svg><span>窗口</span></a>
     <a class="stop" href="#add" style="--c:#007377"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>添加</span></a>
     <a class="stop" href="#beside" style="--c:#4E87A0"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="10" height="14" rx="2.5"/><rect x="16.5" y="8" width="4.5" height="11" rx="2"/></svg><span>并排</span></a>
+    <a class="stop" href="#groups" style="--c:#005EB8"><svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="7" rx="2.5"/><rect x="3.5" y="14" width="17" height="6" rx="2.5"/><path d="M8 4v7M8 14v6"/></svg><span>分组</span></a>
     <a class="stop" href="#size" style="--c:#606EB2"><svg viewBox="0 0 24 24"><path d="M19 9v10H9M19 19L6 6M6 11V6h5"/></svg><span>大小</span></a>
     <a class="stop" href="#zoom" style="--c:#13294B"><svg viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5L13.5 10.5M10 19.5H4.5V14M4.5 19.5l6-6"/></svg><span>放大</span></a>
     <a class="stop" href="#get" style="--c:#FFB549;--i:#13294B"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></svg><span>安装</span></a>
@@ -52,6 +55,7 @@
 <main>
   <div class="stage" aria-hidden="true">
     <div class="canvas">
+      <div class="group">
       <div class="host">
         <div class="strip">
           <svg class="logo"><use href="#mark-dark"/></svg><i class="dash"></i>
@@ -73,6 +77,11 @@
       <div class="win" data-app="wechat"></div>
       <div class="win" data-app="ding"></div>
       <div class="win" data-app="lark"></div>
+      <div class="win" data-app="talk"></div>
+      </div>
+
+      <div class="shelf"></div>
+      <div class="card"></div>
 
       <div class="menu"><p data-pick><img src="icons/wechat.webp" alt="">微信</p><p><img src="icons/ding.webp" alt="">钉钉</p><p><img src="icons/lark.webp" alt="">飞书</p><small>选择其他应用…</small></div>
       <div class="tip"><svg viewBox="0 0 20 26"><path d="M2 7l16-4.5M2 15l16-4.5M2 23l16-4.5"/></svg><b></b></div>
@@ -99,11 +108,17 @@
   <section id="switch" class="deep" style="--bg:#485CC7">
     <div class="copy"><h2>点一下，<br>原地切换</h2><p>窗口不动，换的只有应用。按 <span class="keys"><kbd>⌘</kbd><kbd>⌥</kbd><kbd>1</kbd></span> 到 <span class="keys"><kbd>0</kbd>，</span>直达前十个应用。</p><p class="try">点一点窗口里的图标试试。</p></div>
   </section>
+  <section id="windows" class="deep" style="--bg:#685BC7">
+    <div class="copy"><h2>几个窗口，<br>一个图标</h2><p>图标旁的圆点表示开了几个窗口。悬停图标，按标题选；再点一次，换到下一个。</p><p>新开的独立窗口会自动收进来，关掉后回到原来的窗口。</p></div>
+  </section>
   <section id="add" class="deep" style="--bg:#007377">
     <div class="copy"><h2>点「+」，<br>缝进侧栏</h2><p>选一个正在运行的应用，它的窗口就会加入进来。</p></div>
   </section>
   <section id="beside" style="--bg:#A3C7D2">
     <div class="copy"><h2>拖出来，<br>并排看</h2><p>开启台前调度后，把图标拖到桌面，两个应用同时在眼前。用完拖回侧栏，放在第几个都行。</p></div>
+  </section>
+  <section id="groups" class="deep" style="--bg:#005EB8">
+    <div class="copy"><h2>工作生活，<br>分开放</h2><p>右键图标，移到新窗口，当前窗口不受影响。开启台前调度后，每组各占一张缩略图。</p><p>点顶部的产品图标给分组起名，Dock 里也会显示。</p></div>
   </section>
   <section id="size" style="--bg:#B4B5DF">
     <div class="copy"><h2>大小<br>只调一次</h2><p>拖动窗口边角，切到其他应用也沿用这个大小。</p></div>

@@ -73,6 +73,7 @@
 .win .wx .mn { background:#1e1e1f }
 .win .wx .rw.on { background:#3a8f63 }
 .win .wx .rw.on .s, .win .wx .rw.on em { color:#d8f0e2 }
+.win .tk .hd { padding-left:84px }
 .win .dd, .win .dd .mn { background:#18191a }
 .win .dd .ra { background:#2a2a2b }
 .win .dd .ra .on { color:#4d94ff }

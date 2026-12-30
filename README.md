@@ -3,11 +3,15 @@
   <p><a href="https://defensivesniper.github.io/StitchWindow/">产品站点</a> · <a href="#安装">安装</a> · <a href="#使用">使用</a> · <a href="#已知限制">已知限制</a> · <a href="#从源码构建">从源码构建</a></p>
 </div>
 
-**StitchWindow** 把常用的 Mac 应用放进同一个窗口，点侧栏图标就能原地切换。
+**StitchWindow** 把常用的 Mac 应用放进同一个窗口，点侧栏图标就能原地切换。应用多了，可以分成几组，各用一个窗口。
 
 ![点击侧栏图标，在微信、钉钉、ChatGPT、飞书、QQ 和 Claude 之间切换](docs/media/switch.webp)
 
 <table>
+  <tr>
+    <td width="50%"><img src="docs/media/windows.webp" alt="双击微信会话打开独立窗口，它自动收进来，图标旁出现两个圆点；再点图标或在悬停列表里选标题来回切换，关掉后回到原来的窗口" /><br /><b>同一应用的多扇窗口</b>：圆点表示开了几扇，悬停图标按标题选，或再点一次图标换到下一扇</td>
+    <td width="50%"><img src="docs/media/groups.webp" alt="右键把飞书和钉钉移到新窗口，从左侧缩略图进入，再从产品图标的菜单把分组命名为工作，Dock 图标显示 StitchWindow-工作" /><br /><b>窗口分组</b>：右键图标移到新窗口，点产品图标起名，Dock 里也显示名称</td>
+  </tr>
   <tr>
     <td width="50%"><img src="docs/media/add.webp" alt="点击添加按钮，选中应用后图标飞入侧栏" /><br /><b>添加应用</b>：点「+」，选一个正在运行的应用</td>
     <td width="50%"><img src="docs/media/detach.webp" alt="把飞书从侧栏拖到桌面，再拖回侧栏的第二个位置" /><br /><b>并排查看</b>：开启台前调度后，把图标拖到桌面，用完拖回侧栏，放在第几个都行</td>
