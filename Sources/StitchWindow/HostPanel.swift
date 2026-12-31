@@ -61,11 +61,16 @@ final class HostPanelController {
         plate = BackplateView(controller: controller)
         panel = HostPanel(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 560),
-            styleMask: [.borderless, .nonactivatingPanel],
+            // 退出调度中心时，系统会把没有标题栏的窗口拆出原来的台前调度分组，因此保留标题栏，只是不显示。
+            styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
         panel.title = "StitchWindow"
+        panel.titlebarAppearsTransparent = true
+        panel.titleVisibility = .hidden
+        // 底板自己处理拖动，标题栏所在的区域不能由系统移动窗口。
+        panel.isMovable = false
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
