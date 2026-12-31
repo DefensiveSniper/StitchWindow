@@ -10,8 +10,8 @@ final class WindowMouseMonitor {
     private var source: StageGrouper.DragSource?
     private var guide: DropGuide?
     private var confirmation: Task<Void, Never>?
-    /// 按在当前应用的最小化按钮上，应用收不到这次点击。
-    private var isMinimizing = false
+    /// 按下最小化按钮时所在的窗口，应用收不到这次点击。
+    private var minimizing: Int?
 
     init(controller: StitchController) {
         self.controller = controller
@@ -51,7 +51,7 @@ final class WindowMouseMonitor {
         if let tap { CFMachPortInvalidate(tap) }
         tap = nil
         titleClick = nil
-        isMinimizing = false
+        minimizing = nil
         reset()
     }
 
@@ -59,15 +59,16 @@ final class WindowMouseMonitor {
     private func consumeMinimize(_ type: CGEventType, event: CGEvent, receiver: Int) -> Bool {
         guard let controller else { return false }
         if type == .leftMouseDown {
-            isMinimizing = event.flags.intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl]).isEmpty
+            let isPressed = event.flags.intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl]).isEmpty
                 && controller.isMinimizeButton(at: event.location, receiver: receiver)
-            return isMinimizing
+            minimizing = isPressed ? receiver : nil
+            return isPressed
         }
-        guard isMinimizing, type == .leftMouseDragged || type == .leftMouseUp else { return false }
+        guard let window = minimizing, type == .leftMouseDragged || type == .leftMouseUp else { return false }
         if type == .leftMouseUp {
-            isMinimizing = false
-            // 和系统按钮一样，移出按钮再松手就不执行。
-            if controller.isMinimizeButton(at: event.location, receiver: receiver) {
+            minimizing = nil
+            // 和系统按钮一样，移出按钮再松手就不执行。按下已被拦住，抬起事件里的窗口可能还是上一次拖动的，沿用按下时的。
+            if controller.isMinimizeButton(at: event.location, receiver: window) {
                 DispatchQueue.main.async { [weak controller] in controller?.putAway() }
             }
         }
