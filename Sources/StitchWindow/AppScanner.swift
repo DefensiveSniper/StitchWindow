@@ -87,9 +87,7 @@ enum AppScanner {
     }
 
     private static func isResizable(_ element: AXUIElement) -> Bool {
-        var resizable: DarwinBoolean = false
-        return AXUIElementIsAttributeSettable(element, kAXSizeAttribute as CFString, &resizable) == .success
-            && resizable.boolValue
+        AX.isSettable(element, kAXSizeAttribute)
     }
 
     /// 部分应用把可调整大小的主窗口标为对话框，排除模态提示和浮动工具窗。

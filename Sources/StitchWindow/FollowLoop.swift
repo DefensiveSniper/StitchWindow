@@ -79,11 +79,11 @@ final class FollowLoop: @unchecked Sendable {
     }
 
     /// 缩放与跟随共用串行队列，避免把自身写入的中间尺寸当作用户调整。
-    func zoom(from frame: CGRect, to end: CGRect, animated: Bool) {
+    func zoom(from frame: CGRect, to end: CGRect, content: (from: CGRect, to: CGRect), animated: Bool) {
         queue.async { [self] in
             guard let target else { return }
             transition = nil
-            transition = WindowZoom(window: target, from: frame, to: end, animated: animated)
+            transition = WindowZoom(window: target, from: frame, to: end, content: content, animated: animated)
             if !isFast { schedule(fast: true) }
         }
     }

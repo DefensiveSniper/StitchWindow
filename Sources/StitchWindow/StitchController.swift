@@ -82,7 +82,27 @@ final class StitchController {
     private var landed: (number: Int, time: TimeInterval)?
     private var lastSelection: (id: String, time: TimeInterval) = ("", 0)
     /// 当前应用窗口的实际位置。
-    private var clientFrame: CGRect?
+    private var clientFrame: CGRect? {
+        didSet { if clientFrame == nil { boxArea = nil } }
+    }
+    /// 当前窗口锁定了宽高比、放不满时，内容区的位置。为空表示窗口占满内容区。
+    private var boxArea: CGRect?
+    /// 内容区的位置。底板贴合它，后面叠着的窗口也与它对齐。
+    private var contentFrame: CGRect? { boxArea ?? clientFrame }
+    /// 当前窗口没有占满内容区时的位置。
+    var boxedFrame: CGRect? { boxArea == nil ? nil : clientFrame }
+    /// 不接受共用尺寸的窗口，按编号记下当时的内容区和它采用的大小。
+    private var boxes: [Int: Box] = [:]
+    private struct Box {
+        let area: CGSize
+        let size: CGSize
+        /// 窗口确实收到过这个内容区的大小。只按比例推算的还要再请求一次。
+        let isKnown: Bool
+    }
+    /// 用户正在拖动边框调整没有占满的窗口。
+    private var isResizingBox = false
+    /// 上次重新居中之前的位置。应用坚持不变时不再重试。
+    private var lastRefit: CGRect?
     /// 切换时沿用的窗口左上角。
     private var sharedOrigin: CGPoint?
     /// 由本应用设定或首次读到的窗口大小。与它不同的大小才是用户调整的，需要记住。
@@ -91,7 +111,8 @@ final class StitchController {
     private var followedID: String?
     private var isScanning = false
     private var needsRescan = false
-    private var hostDrag: (window: AXRef, positions: LatestFrame<CGPoint>)?
+    /// `offset` 是窗口相对内容区左上角的位置。
+    private var hostDrag: (window: AXRef, offset: CGPoint, positions: LatestFrame<CGPoint>)?
     private var isDraggingHost: Bool { hostDrag != nil }
     private var isDraggingWindow: Bool {
         isDraggingHost || (mode == .stitched && followedID != nil && NSEvent.pressedMouseButtons & 1 != 0)
@@ -479,14 +500,15 @@ final class StitchController {
     private func prepare(_ ref: AXRef, number: Int, id: String, pid: pid_t) async -> (AppWindow, CGRect)? {
         for _ in 0..<60 {
             // 拖出标签页等操作还按着鼠标，松手后再收。
-            if canAdopt(id: id, pid: pid), NSEvent.pressedMouseButtons == 0, let target = clientFrame {
-                let found = await Task.detached(priority: .userInitiated) { () -> (AppWindow, CGRect)? in
+            if canAdopt(id: id, pid: pid), NSEvent.pressedMouseButtons == 0, let target = contentFrame {
+                let expected = expectedSize(of: number, in: target.size), isKnown = isKnown(number, in: target.size)
+                let found = await Task.detached(priority: .userInitiated) { () -> (AppWindow, AX.Placement)? in
                     guard let window = AppScanner.adoptable(ref.element) else { return nil }
-                    if AX.frame(ref.element) != target { AX.setFrame(target, of: ref.element) }
-                    // 有的窗口限制了最大尺寸，按它实际接受的大小判断是否就位。
-                    return AX.frame(ref.element).map { (window, $0) }
+                    // 有的窗口限制了尺寸，按它实际接受的大小判断是否就位。
+                    return AX.place(ref.element, in: target, expecting: expected, isKnown: isKnown).map { (window, $0) }
                 }.value
-                if let (window, frame) = found, StageGrouper.onScreen([number])[number]?.isClose(to: frame, within: 4) == true {
+                if let found { remember(found.1, of: number, in: target.size) }
+                if let (window, frame) = found.map({ ($0.0, $0.1.frame) }), StageGrouper.onScreen([number])[number]?.isClose(to: frame, within: 4) == true {
                     return (window, frame)
                 }
             }
@@ -519,9 +541,84 @@ final class StitchController {
         guard let held = holding, ProcessInfo.processInfo.systemUptime >= held.until else { return }
         holding = nil
         guard mode == .stitched, !isSwitching, !isGrouping, let activeID, snapshots[activeID]?.window?.number == number,
-              let clientFrame, let frame = AX.frame(held.window.element), !frame.isClose(to: clientFrame, within: 1) else { return }
-        stopFollowing()
-        orderHost()
+              let clientFrame, let contentFrame, let frame = AX.frame(held.window.element) else { return }
+        guard boxArea != nil || !frame.isClose(to: clientFrame, within: 1) else { return }
+        let expected = expectedSize(of: number, in: contentFrame.size)
+        actionQueue.async { [weak self] in
+            // 刚显示时的限制可能是暂时的，再请求一次。
+            guard let placed = AX.place(held.window.element, in: contentFrame, expecting: expected) else { return }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.settle(placed, of: number, in: contentFrame)
+                guard placed.boxed == nil, !self.isSwitching, !self.isGrouping, self.snapshots[activeID]?.window?.number == number,
+                      !placed.frame.isClose(to: contentFrame, within: 1) else { return }
+                self.stopFollowing()
+                self.orderHost()
+            }
+        }
+    }
+
+    // MARK: - 放不满内容区的窗口
+
+    private func remember(_ placed: AX.Placement, of number: Int?, in area: CGSize) {
+        guard let number else { return }
+        boxes[number] = placed.boxed.map { Box(area: area, size: $0, isKnown: true) }
+    }
+
+    /// 这扇窗口在这么大的内容区里会采用的大小，为空表示能占满。
+    private func expectedSize(of number: Int?, in area: CGSize) -> CGSize? {
+        guard let box = number.flatMap({ boxes[$0] }) else { return nil }
+        return box.area == area ? box.size : Letterbox.scaled(box.size, toFit: area)
+    }
+
+    private func isKnown(_ number: Int?, in area: CGSize) -> Bool {
+        number.flatMap { boxes[$0] }.map { $0.isKnown && $0.area == area } ?? false
+    }
+
+    private func placement(of number: Int?, in area: CGRect) -> CGRect {
+        expectedSize(of: number, in: area.size).map { Letterbox.centered($0, in: area) } ?? area
+    }
+
+    /// 窗口停在 `frame` 时内容区的位置，占满时为空。
+    private func boxArea(around frame: CGRect, of number: Int?) -> CGRect? {
+        guard let box = number.flatMap({ boxes[$0] }), abs(box.size.width - frame.width) <= 1, abs(box.size.height - frame.height) <= 1 else { return nil }
+        return Letterbox.area(box.area, around: frame)
+    }
+
+    /// 记下窗口实际的位置。它仍是当前窗口时，底板随之更新。
+    private func settle(_ placed: AX.Placement, of number: Int?, in area: CGRect) {
+        remember(placed, of: number, in: area.size)
+        guard mode == .stitched, requestedID == nil, followedID == activeID, !isDraggingHost,
+              let activeID, let number, snapshots[activeID]?.window?.number == number,
+              placed.boxed != nil || boxArea != nil else { return }
+        boxArea = placed.boxed == nil ? nil : area
+        clientFrame = placed.frame
+        sharedOrigin = contentFrame?.origin
+        applyHost()
+        if let contentFrame { alignStack(to: contentFrame, resizing: true) }
+    }
+
+    /// 没有占满的窗口改变大小后，重新按比例放大并居中。返回是否需要调整。
+    private func refitBox(from frame: CGRect) -> Bool {
+        guard let area = boxArea, let activeID, let window = snapshots[activeID]?.window else { return false }
+        isResizingBox = false
+        let target = fitted(area)
+        if target == area, isKnown(window.number, in: target.size), placement(of: window.number, in: target).isClose(to: frame, within: 1) {
+            lastRefit = nil
+            return false
+        }
+        guard lastRefit != frame else { return false }
+        lastRefit = frame
+        let expected = expectedSize(of: window.number, in: target.size).flatMap { Letterbox.hasSameRatio($0, frame.size) ? $0 : nil }
+        actionQueue.async { [weak self] in
+            guard let placed = AX.place(window.ref.element, in: target, expecting: expected) else { return }
+            DispatchQueue.main.async {
+                self?.settle(placed, of: window.number, in: target)
+                self?.rememberCurrentSize()
+            }
+        }
+        follow.boost()
+        return true
     }
 
     /// 刚收进来的窗口自己改了大小时改回去。用户按着鼠标调整时不干预。
@@ -863,22 +960,24 @@ final class StitchController {
         requestedID = id
         let source = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let target = sharedFrame(for: window)
+        let expected = expectedSize(of: window.number, in: target.size), isKnown = isKnown(window.number, in: target.size)
         let ref = window.ref
         // 隐藏时先摆好窗口，跨进程操作结束后再确认用户仍停留在本次切换。
         actionQueue.async { [weak self] in
-            let frame = snapshot.window.flatMap { AX.frame($0.ref.element) }
-            if let frame {
-                if frame != target { AX.setFrame(target, of: ref.element) }
+            let placed = snapshot.window.flatMap { AX.place($0.ref.element, in: target, expecting: expected, isKnown: isKnown) }
+            if placed != nil {
                 if window.isMinimized { AX.setBool(false, kAXMinimizedAttribute, of: ref.element) }
             } else if let original = hidden?.windowWhileHidden(), app.isHidden,
-                      let bounds = AX.frame(original), bounds != target {
+                      let bounds = AX.frame(original) {
+                let goal = expected.map { Letterbox.centered($0, in: target) } ?? target
                 // 这里只写入布局，窗口重新出现后仍按系统当前的窗口列表确认分组。
-                AX.setFrame(target, of: original)
+                if bounds != goal { AX.setFrame(goal, of: original) }
             }
             DispatchQueue.main.async {
+                if let placed { self?.remember(placed, of: window.number, in: target.size) }
                 guard let self, self.requestedID == id, !self.isGrouping else { return }
                 let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-                if frame == nil, front == source || front == snapshot.pid {
+                if placed == nil, front == source || front == snapshot.pid {
                     self.requestedID = nil
                     if self.hiddenByUs[snapshot.pid] != nil {
                         self.openWindow(for: hosted, snapshot: snapshot)
@@ -999,17 +1098,19 @@ final class StitchController {
         let target = sharedFrame(for: window)
         if sharedWindowSize == nil { sharedWindowSize = target.size }
         sharedOrigin = target.origin
-        clientFrame = target
+        let expected = expectedSize(of: window.number, in: target.size), isKnown = isKnown(window.number, in: target.size)
+        clientFrame = placement(of: window.number, in: target)
+        boxArea = expected == nil ? nil : target
         lastMove = 0
         lastRaise = ProcessInfo.processInfo.systemUptime
         stopFollowing()
         if mode == .stitched { applyHost() }
-        actionQueue.async {
+        actionQueue.async { [weak self] in
             // 主动切换已预排窗口，外部切换只同步尺寸和位置。
             if let app {
                 if app.isActive { AX.raise(window.ref.element) }
-            } else if AX.frame(window.ref.element) != target {
-                AX.setFrame(target, of: window.ref.element)
+            } else if let placed = AX.place(window.ref.element, in: target, expecting: expected, isKnown: isKnown) {
+                DispatchQueue.main.async { self?.settle(placed, of: window.number, in: target) }
             }
         }
         orderHost()
@@ -1046,13 +1147,17 @@ final class StitchController {
 
     private func attachHost(to window: AppWindow, frame: CGRect) {
         clientFrame = frame
+        boxArea = boxArea(around: frame, of: window.number)
+        isResizingBox = false
+        lastRefit = nil
+        let content = contentFrame ?? frame
         minimizedPID = nil
         setMode(.stitched)
         followedID = activeID
-        knownSize = frame.size
+        knownSize = content.size
         if let number = window.number { markUsed(number) }
         follow.start(window.ref)
-        alignStack(to: frame, resizing: true)
+        alignStack(to: content, resizing: true)
     }
 
     private func stopFollowing() {
@@ -1077,7 +1182,8 @@ final class StitchController {
                 return
             }
             guard let frame = AX.frame(window.ref.element), let host = self.delegate?.stitchPanel else { return }
-            let shown = StageGrouper.presentation(pid: snapshot.pid, number: window.number, frame: frame, host: host)
+            let shown = StageGrouper.presentation(pid: snapshot.pid, number: window.number, frame: frame, host: host,
+                                                  area: self.boxArea(around: frame, of: window.number) ?? frame, stack: Set(self.stackedWindows))
             let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
             if self.minimizeIfNeeded(snapshot, shown: shown, host: host, front: front) { return }
             if self.restoreStageIfNeeded(snapshot, shown: shown, host: host, front: front) { return }
@@ -1190,7 +1296,7 @@ final class StitchController {
     }
 
     private func applyHost(dragging: Bool = false) {
-        let frame = mode == .stitched ? clientFrame.map(host(for:)) : mode == .parked ? parkingFrame : nil
+        let frame = mode == .stitched ? contentFrame.map(host(for:)) : mode == .parked ? parkingFrame : nil
         delegate?.stitchApplyHost(mode: mode, frame: frame, dragging: dragging)
     }
 
@@ -1442,7 +1548,8 @@ final class StitchController {
     /// 只有原组中由本应用隐藏、且能被当前窗口完全遮住的单窗口成员可以参与恢复。
     private func hiddenMember(under current: StageGrouper.Member) async -> StageGrouper.Member? {
         let front = current.app
-        guard front.isActive, let frame = AX.frame(current.window) else { return nil }
+        guard front.isActive, let bounds = AX.frame(current.window) else { return nil }
+        let frame = boxArea(around: bounds, of: current.id) ?? bounds
         for entry in apps {
             guard !Task.isCancelled, front.isActive else { return nil }
             guard let pid = entry.pid, let id = grouped[pid], let original = hiddenByUs[pid]?.window,
@@ -1484,7 +1591,7 @@ final class StitchController {
             try? await Task.sleep(nanoseconds: 16_000_000)
             guard !Task.isCancelled, !app.isTerminated, StageGrouper.enabled else { return member }
             guard app.isHidden, let ref = window.windowWhileHidden() else { continue }
-            let frame = sharedFrame(for: window)
+            let frame = placement(of: window.number, in: sharedFrame(for: window))
             if AX.frame(ref) != frame { AX.setFrame(frame, of: ref) }
             AX.setBool(false, kAXMinimizedAttribute, of: ref)
             // 微信隐藏时会重新创建辅助功能对象，后续合组和定位必须使用同一份引用。
@@ -1504,7 +1611,7 @@ final class StitchController {
     private func landing(_ members: [StageGrouper.Member], target: String) -> StageGrouper.Landing? {
         guard let snapshot = snapshots[target], snapshot.windows.count == 1, let window = snapshot.window, window.isSingleStandardWindow,
               let member = members.first(where: { $0.id == window.number }) else { return nil }
-        let frame = sharedFrame(for: window)
+        let frame = placement(of: window.number, in: sharedFrame(for: window))
         return StageGrouper.Landing(member: member) {
             if let ref = window.windowWhileHidden(), AX.frame(ref) != frame { AX.setFrame(frame, of: ref) }
         } shown: { [weak self] in
@@ -1532,7 +1639,7 @@ final class StitchController {
             reveal(id)
             return false
         }
-        let frame = sharedFrame(for: window)
+        let frame = placement(of: window.number, in: sharedFrame(for: window))
         await Task.detached(priority: .userInitiated) {
             if AX.frame(window.ref.element) != frame { AX.setFrame(frame, of: window.ref.element) }
         }.value
@@ -1632,7 +1739,7 @@ final class StitchController {
         if let snapshot = hiddenByUs[pid], var original = snapshot.window, original.number == number {
             let valid = AX.windowID(original.ref.element) == number
             if let window = valid ? original.ref.element : original.windowWhileHidden() {
-                if let frame = clientFrame, AX.frame(window) != frame { AX.setFrame(frame, of: window) }
+                if let frame = contentFrame.map({ placement(of: number, in: $0) }), AX.frame(window) != frame { AX.setFrame(frame, of: window) }
                 AX.setBool(false, kAXMinimizedAttribute, of: window)
                 // 接管焦点时复用找回的窗口，避免对已失效的引用发起重开请求。
                 original.ref = AXRef(element: window)
@@ -1700,7 +1807,7 @@ final class StitchController {
     }
 
     func toggleZoom(window: AXRef) {
-        guard mode == .stitched, !isSwitching, !isGrouping, !isDraggingHost, let frame = clientFrame,
+        guard mode == .stitched, !isSwitching, !isGrouping, !isDraggingHost, let start = clientFrame, let frame = contentFrame,
               let activeID, followedID == activeID, let snapshot = snapshots[activeID],
               NSWorkspace.shared.frontmostApplication?.processIdentifier == snapshot.pid,
               let current = snapshot.window, CFEqual(window.element, current.ref.element) else { return }
@@ -1709,9 +1816,15 @@ final class StitchController {
         guard target != frame else { return }
         // 切换应用时沿用最终的布局，中间帧只负责显示。
         sharedOrigin = target.origin
-        clientFrame = target
+        let end = placement(of: current.number, in: target)
+        if boxArea != nil {
+            boxArea = target
+            // 底板收起后再回来时，按记下的大小认出它。
+            if let number = current.number { boxes[number] = Box(area: target.size, size: end.size, isKnown: false) }
+        }
+        clientFrame = end
         lastMove = ProcessInfo.processInfo.systemUptime
-        follow.zoom(from: frame, to: target, animated: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        follow.zoom(from: start, to: end, content: (frame, target), animated: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 
     private func handleFollow(_ event: FollowLoop.Event) {
@@ -1722,15 +1835,20 @@ final class StitchController {
             delegate?.stitchApplyHost(mode: .stitched, frame: host(for: frame), dragging: false)
         case .moved(let frame, let dragging):
             if holdsFrame(frame) { return }
-            sharedOrigin = frame.origin
+            if let area = boxArea, let old = clientFrame {
+                if frame.size != old.size, NSEvent.pressedMouseButtons & 1 != 0 { isResizingBox = true }
+                boxArea = Letterbox.follow(area, from: old, to: frame, resizedByUser: isResizingBox)
+            }
             clientFrame = frame
+            let content = contentFrame ?? frame
+            sharedOrigin = content.origin
             lastMove = ProcessInfo.processInfo.systemUptime
             applyHost(dragging: dragging)
-            alignStack(to: frame, resizing: false)
+            alignStack(to: content, resizing: false)
         case .settled(let frame):
             guard !isDraggingHost, frame == clientFrame else { return }
-            guard !fitClient(from: frame) else { return }
-            alignStack(to: frame, resizing: true)
+            guard boxArea == nil ? !fitClient(from: frame) : !refitBox(from: frame) else { return }
+            alignStack(to: contentFrame ?? frame, resizing: true)
             rememberCurrentSize()
         case .minimized:
             guard pendingWindow == nil else { return }
@@ -1759,14 +1877,16 @@ final class StitchController {
     func beginHostDrag() {
         guard mode == .stitched, requestedID == nil, let activeID, followedID == activeID,
               let window = snapshots[activeID]?.window else { return }
-        hostDrag = (window.ref, LatestFrame())
+        let offset = boxedFrame.flatMap { window in boxArea.map { CGPoint(x: window.minX - $0.minX, y: window.minY - $0.minY) } } ?? .zero
+        hostDrag = (window.ref, offset, LatestFrame())
         follow.boost()
     }
 
     /// 拖动底板时只向应用写入最新位置。底板跟随应用的实际移动，慢写入不会挡住位置采样。
     func dragHost(toAppKit frame: CGRect) {
         guard let hostDrag, requestedID == nil else { return }
-        let origin = Metrics.layout.client(in: Screens.toAX(frame)).origin
+        let content = Metrics.layout.client(in: Screens.toAX(frame)).origin
+        let origin = CGPoint(x: content.x + hostDrag.offset.x, y: content.y + hostDrag.offset.y)
         guard hostDrag.positions.offer(origin) else { return }
         actionQueue.async {
             guard let point = hostDrag.positions.take() else { return }
@@ -1783,12 +1903,13 @@ final class StitchController {
     }
 
     func screensChanged() {
-        if mode == .stitched, let clientFrame { fitClient(from: clientFrame) }
+        guard mode == .stitched, let clientFrame else { return }
+        if boxArea == nil { fitClient(from: clientFrame) } else { _ = refitBox(from: clientFrame) }
     }
 
     /// 刚调完大小就切换时，跟随循环可能还没发出停止移动的通知。
     private func rememberCurrentSize() {
-        guard mode == .stitched, followedID == activeID, let size = clientFrame?.size,
+        guard mode == .stitched, followedID == activeID, let size = contentFrame?.size,
               let known = knownSize, size != known,
               let activeID, let window = snapshots[activeID]?.window,
               !AX.bool(window.ref.element, "AXFullScreen") else { return }
@@ -2021,7 +2142,7 @@ final class StitchController {
     }
 
     /// 应用窗口现在的左上角。
-    var clientOrigin: CGPoint? { mode == .stitched ? clientFrame?.origin : nil }
+    var clientOrigin: CGPoint? { mode == .stitched ? contentFrame?.origin : nil }
 
     /// 指定之后加入的应用显示在哪里。
     func place(at origin: CGPoint) { sharedOrigin = origin }

@@ -12,7 +12,7 @@ final class HostPanel: NSPanel {
     var isBacking: () -> Bool = { false }
     /// 用户点了这个窗口。
     var onUse: (() -> Void)?
-    /// 按下和松开侧栏时，把底板排回应用窗口正下方。
+    /// 按下和松开侧栏或留白时，把底板排回应用窗口正下方。
     var onPress: (() -> Void)?
     private var isPressing = false
 
@@ -21,7 +21,7 @@ final class HostPanel: NSPanel {
         if event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) {
             NSApp.preventWindowOrdering()
             onRightMouseDown?()
-        } else if event.type == .leftMouseDown, isBacking(), contentView?.hitTest(event.locationInWindow) is RailCell {
+        } else if event.type == .leftMouseDown, isBacking(), isPressable(contentView?.hitTest(event.locationInWindow)) {
             isPressing = true
             settle()
         } else if event.type == .leftMouseUp, isPressing {
@@ -30,6 +30,8 @@ final class HostPanel: NSPanel {
         }
         super.sendEvent(event)
     }
+
+    private func isPressable(_ view: NSView?) -> Bool { view is RailCell || view is BackplateView }
 
     /// 系统会在按下或松开后把底板提到最前，前后各排一次。不能降低窗口层级，否则台前调度的缩略图会浮到侧栏上面。
     private func settle() {
@@ -86,6 +88,7 @@ final class HostPanelController {
         panel.isBacking = { [weak controller] in controller?.mode == .stitched }
         panel.onPress = { [weak controller] in controller?.reorderNow() }
         rail.onHoverChange = { [weak self] in self?.updateOpening() }
+        plate.onHoverChange = { [weak self] in self?.updateOpening() }
         plate.addSubview(rail)
         plate.addSubview(welcome)
     }
@@ -149,11 +152,13 @@ final class HostPanelController {
         rail.setHidden(true, cell)
     }
 
-    /// 按下侧栏时，系统会先把底板提到应用窗口前面，下一帧才能排回去。
-    /// 指针在侧栏上时，先把被应用盖住的部分挖空，这一帧就看不出来。
+    /// 按下侧栏或留白时，系统会先把底板提到应用窗口前面，下一帧才能排回去。
+    /// 指针在上面时，先把被应用盖住的部分挖空，这一帧就看不出来。
     private func updateOpening() {
-        let isNeeded = rail.isHovering && controller.mode == .stitched
-        plate.opening = isNeeded ? welcome.frame.insetBy(dx: 2, dy: 2) : nil
+        let isNeeded = (rail.isHovering || (plate.isHovering && controller.boxedFrame != nil)) && controller.mode == .stitched
+        // 应用没有占满时只挖空它所在的部分，留白仍要挡住后面的窗口。
+        let covered = controller.boxedFrame.map { panel.convertFromScreen(Screens.toAppKit($0)) } ?? welcome.frame
+        plate.opening = isNeeded ? covered.insetBy(dx: 2, dy: 2) : nil
     }
 
     /// 坐标从主屏左上角起算。平移时直接更新底板，调整大小时交给 AppKit 重新布局。
@@ -249,6 +254,10 @@ final class BackplateView: PlateView {
     var palette = Palette.light { didSet { needsDisplay = true } }
     private let controller: StitchController
     private var grabOffset: NSPoint?
+    /// 指针是否在底板上。应用没有占满时，四周的留白也能按。
+    private(set) var isHovering = false { didSet { if isHovering != oldValue { onHoverChange?() } } }
+    var onHoverChange: (() -> Void)?
+    private var hoverArea: NSTrackingArea?
 
     init(controller: StitchController) {
         self.controller = controller
@@ -282,6 +291,17 @@ final class BackplateView: PlateView {
         palette.backdrop.setFill()
         path.fill()
     }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { isHovering = true }
+    override func mouseExited(with event: NSEvent) { isHovering = false }
 
     override func mouseDown(with event: NSEvent) {
         super.mouseDown(with: event)

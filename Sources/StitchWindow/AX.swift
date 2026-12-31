@@ -101,6 +101,65 @@ enum AX {
         }
     }
 
+    /// 窗口放进内容区后的位置。`boxed` 是它放不满时自己采用的大小，占满或由底板贴合它时为空。
+    struct Placement: Sendable {
+        let frame: CGRect
+        let boxed: CGSize?
+    }
+
+    /// 把窗口放进内容区。它坚持自己的比例时尽量放大并居中。`expected` 是预计的大小，直接采用可以少跳一次。
+    /// `isKnown` 表示它在同样大的内容区里得到过这个结果，不用再请求一遍。
+    /// 第一次遇到这样的窗口要等约 0.1 秒确认，应在后台队列执行。
+    static func place(_ element: AXUIElement, in area: CGRect, expecting expected: CGSize? = nil, isKnown: Bool = false) -> Placement? {
+        guard let before = AX.frame(element) else { return nil }
+        if expected == nil, before == area { return Placement(frame: area, boxed: nil) }
+        if let expected {
+            let goal = Letterbox.centered(expected, in: area)
+            if before != goal { setFrame(goal, of: element) }
+            if var frame = AX.frame(element), frame.isClose(to: goal, within: 1) {
+                if !isKnown {
+                    // 内容区变小后它也许能占满。仍不接受时大小不变，看不出来。
+                    setSize(area.size, of: element)
+                    frame = AX.frame(element) ?? frame
+                }
+                if frame.isClose(to: goal, within: 1) { return Placement(frame: frame, boxed: frame.size) }
+            }
+        }
+        setFrame(area, of: element)
+        guard var frame = AX.frame(element) else { return nil }
+        // 固定大小的登录窗口等仍由底板贴合它。
+        guard frame.size != area.size, isSettable(element, kAXSizeAttribute) else { return Placement(frame: frame, boxed: nil) }
+        let best = Letterbox.scaled(frame.size, toFit: area.size)
+        if !Letterbox.isNeeded(frame.size, in: area.size) {
+            // 只差几点，或者没有超出内容区，都不用再试。
+            guard frame.width > area.width + 1 || frame.height > area.height + 1, Letterbox.isNeeded(best, in: area.size) else {
+                return Placement(frame: frame, boxed: nil)
+            }
+            setFrame(Letterbox.centered(best, in: area), of: element)
+        } else if best.width > frame.width + 2 || best.height > frame.height + 2 {
+            setFrame(Letterbox.centered(best, in: area), of: element)
+        }
+        // 应用可能稍后才完成调整，大小稳定下来才算它不接受。
+        for _ in 0..<3 {
+            guard let current = AX.frame(element) else { return nil }
+            let goal = Letterbox.centered(current.size, in: area)
+            guard Letterbox.isNeeded(current.size, in: area.size) else {
+                setFrame(area, of: element)
+                return AX.frame(element).map { Placement(frame: $0, boxed: nil) }
+            }
+            if current.origin != goal.origin { setPosition(goal.origin, of: element) }
+            Thread.sleep(forTimeInterval: 0.04)
+        }
+        guard let final = AX.frame(element) else { return nil }
+        frame = final
+        return Placement(frame: frame, boxed: Letterbox.isNeeded(frame.size, in: area.size) ? frame.size : nil)
+    }
+
+    static func isSettable(_ element: AXUIElement, _ attribute: String) -> Bool {
+        var settable: DarwinBoolean = false
+        return AXUIElementIsAttributeSettable(element, attribute as CFString, &settable) == .success && settable.boolValue
+    }
+
     static func setBool(_ flag: Bool, _ attribute: String, of element: AXUIElement) {
         AXUIElementSetAttributeValue(element, attribute as CFString, flag ? kCFBooleanTrue : kCFBooleanFalse)
     }

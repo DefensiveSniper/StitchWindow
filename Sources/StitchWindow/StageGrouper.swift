@@ -150,12 +150,20 @@ enum StageGrouper {
     }
 
     /// 在同一份系统窗口列表中核对底板与应用，排除调度中心缩放后的预览。
-    static func presentation(pid: pid_t, number: Int?, frame: CGRect, host: NSPanel) -> Presentation {
+    /// `stack` 是叠在后面的窗口，和当前窗口大小不同时按内容区 `area` 辨认。
+    static func presentation(pid: pid_t, number: Int?, frame: CGRect, host: NSPanel, area: CGRect? = nil, stack: Set<Int> = []) -> Presentation {
         let list = windows()
         // 同一应用的几扇窗口叠在同一位置，刚切换时最前面的可能还是上一扇，先按编号找。
         let matches = list.filter { $0.pid == pid && $0.frame.isClose(to: frame, within: 4) }
         let client = matches.first { $0.id == number } ?? matches.first
-        return Presentation(client: client?.id, top: matches.first?.id, host: onStage(host, in: list))
+        let top = list.first { window in
+            guard window.pid == pid else { return false }
+            if window.frame.isClose(to: frame, within: 4) { return true }
+            // 台前调度的缩略图也在屏幕上，两边都很小。锁定比例的窗口可能只有一边较小。
+            return stack.contains(window.id) && (window.frame.width >= Metrics.minClient.width || window.frame.height >= Metrics.minClient.height)
+                && area?.insetBy(dx: -4, dy: -4).contains(window.frame) == true
+        }
+        return Presentation(client: client?.id, top: top?.id, host: onStage(host, in: list))
     }
 
     /// 底板在台前时按原尺寸核对同台成员。切到别组时保留最近确认过的记录。
