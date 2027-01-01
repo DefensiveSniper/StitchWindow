@@ -1,7 +1,7 @@
 import AppKit
 import StitchWindowCore
 
-/// 共用一个鼠标监听，处理托管窗口的标题栏双击和台前调度拖入。
+/// 共用一个鼠标监听，处理托管窗口的标题栏双击和窗口拖入。
 @MainActor
 final class WindowMouseMonitor {
     private weak var controller: StitchController?
@@ -126,7 +126,6 @@ final class WindowMouseMonitor {
             CGEvent.tapEnable(tap: tap, enable: true)
             return
         }
-        guard controller.stageEnabled else { return reset() }
         if type == .leftMouseDown {
             reset()
             guard pid != getpid(), receiver > 0, let host = controller.dropHost,

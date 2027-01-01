@@ -193,7 +193,7 @@ final class PracticeController: NSObject {
         case .finished:
             content = .message(
                 sewn.count == Step.allCases.count ? "学会了" : "可以开始了",
-                "接下来换成你自己的应用\n拖入和拖出需要开启台前调度",
+                "接下来换成你自己的应用\n拖入和拖出都和练习里一样",
                 [ending]
             )
         }

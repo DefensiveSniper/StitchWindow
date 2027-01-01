@@ -276,7 +276,7 @@ enum StageGrouper {
         let application = AX.application(app.processIdentifier)
         for _ in 0..<16 {
             try? await Task.sleep(nanoseconds: 55_000_000)
-            guard !Task.isCancelled, !app.isTerminated, enabled, host.isVisible else { return nil }
+            guard !Task.isCancelled, !app.isTerminated, host.isVisible else { return nil }
             let list = windows()
             guard onStage(host, in: list), app.isActive,
                   let member = list.first(where: { $0.id == source.id && $0.pid == app.processIdentifier }),

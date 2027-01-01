@@ -263,6 +263,8 @@ final class StitchController {
             // 正在使用的应用就在这个窗口里时直接贴上去，中间不显示欢迎页。
             setMode(isTrusted && frontmostApp != nil ? .hidden : .standalone)
         }
+        // 一开始就是欢迎页时模式没有变化，监听要在这里启动。
+        updateMouseMonitor()
         scan()
     }
 
@@ -1408,12 +1410,12 @@ final class StitchController {
     }
 
     private func updateMouseMonitor() {
-        if isTrusted && (mode == .stitched || (stageEnabled && mode == .standalone)) { mouseMonitor.start() }
+        if isTrusted && (mode == .stitched || mode == .standalone) { mouseMonitor.start() }
         else { mouseMonitor.stop() }
     }
 
     var dropHost: NSPanel? {
-        guard isTrusted, stageEnabled, !isGrouping, !isSwitching, !isDraggingHost, mode != .hidden,
+        guard isTrusted, !isGrouping, !isSwitching, !isDraggingHost, mode != .hidden,
               let host = delegate?.stitchPanel, host.isVisible, NSApp.keyWindow == nil else { return nil }
         return host
     }
